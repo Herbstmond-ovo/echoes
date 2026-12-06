@@ -1,0 +1,144 @@
+{
+  "_notice": "此份数据为了测试界面而人工设置，不是真实评估结果",
+  "report_id": "mock-echoes-001",
+  "language_pair": {
+    "source": "zh",
+    "target": "en"
+  },
+  "source": {
+    "title": "示例研究摘要（模拟）",
+    "url": null,
+    "text": "该研究于2024年发布，纳入120名参与者。研究团队表示，结果仍需在更大样本中验证。参与者年龄为18至65岁。"
+  },
+  "translation": {
+    "text": "The study was published in 2024 and included 120 participants. The research team said the results were confirmed in a larger sample. The participants were between 18 and 65 years old. The study was funded by the national government."
+  },
+  "source_claims": [
+    {
+      "id": "S1",
+      "text": "该研究于2024年发布。",
+      "kind": "fact"
+    },
+    {
+      "id": "S2",
+      "text": "研究纳入120名参与者。",
+      "kind": "fact"
+    },
+    {
+      "id": "S3",
+      "text": "研究团队表示，结果仍需在更大样本中验证。",
+      "kind": "fact"
+    },
+    {
+      "id": "S4",
+      "text": "参与者年龄为18至65岁。",
+      "kind": "fact"
+    }
+  ],
+  "target_claims": [
+    {
+      "id": "T1",
+      "text": "The study was published in 2024.",
+      "kind": "fact"
+    },
+    {
+      "id": "T2",
+      "text": "The study included 120 participants.",
+      "kind": "fact"
+    },
+    {
+      "id": "T3",
+      "text": "The research team said the results were confirmed in a larger sample.",
+      "kind": "fact"
+    },
+    {
+      "id": "T4",
+      "text": "The participants were between 18 and 65 years old.",
+      "kind": "fact"
+    },
+    {
+      "id": "T5",
+      "text": "The study was funded by the national government.",
+      "kind": "fact"
+    }
+  ],
+  "alignments": [
+    {
+      "source_id": "S1",
+      "target_id": "T1",
+      "status": "preserved",
+      "confidence": 0.99,
+      "detail_score": 0.99,
+      "tone_score": 0.98,
+      "reason": "年份和研究发布这一信息均被保留。"
+    },
+    {
+      "source_id": "S2",
+      "target_id": "T2",
+      "status": "preserved",
+      "confidence": 0.99,
+      "detail_score": 0.99,
+      "tone_score": 0.97,
+      "reason": "参与者人数120人一致。"
+    },
+    {
+      "source_id": "S3",
+      "target_id": "T3",
+      "status": "contradicted",
+      "confidence": 0.96,
+      "detail_score": 0.1,
+      "tone_score": 0.05,
+      "reason": "原文说结果仍需验证，译文却称结果已得到确认，确定性方向发生反转。"
+    },
+    {
+      "source_id": "S4",
+      "target_id": "T4",
+      "status": "preserved",
+      "confidence": 0.98,
+      "detail_score": 0.98,
+      "tone_score": 0.98,
+      "reason": "参与者年龄范围18至65岁一致。"
+    },
+    {
+      "source_id": null,
+      "target_id": "T5",
+      "status": "added",
+      "confidence": 0.95,
+      "detail_score": null,
+      "tone_score": null,
+      "reason": "译文新增政府资助信息，原文没有对应内容。"
+    }
+  ],
+  "evaluation": {
+    "overall_score": 78.47,
+    "evaluated_weight": 1,
+    "dimensions": {
+      "claim_preservation": {
+        "label": "核心主张保留度",
+        "weight": 0.35,
+        "score": 75
+      },
+      "detail_consistency": {
+        "label": "事实细节一致度",
+        "weight": 0.3,
+        "score": 76.5
+      },
+      "stance_tone": {
+        "label": "立场与语气一致度",
+        "weight": 0.2,
+        "score": 74.5
+      },
+      "traceability": {
+        "label": "来源与证据可追溯性",
+        "weight": 0.15,
+        "score": 90
+      }
+    },
+    "counts": {
+      "preserved": 3,
+      "contradicted": 1,
+      "added": 1
+    },
+    "note": "以上分数和对齐结果均为人工模拟，仅用于界面展示。"
+  }
+}
