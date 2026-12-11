@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from src.claim_extractor import (
     CLAIM_KINDS,
+    drop_contained,
     extract_claims,
     extract_pair,
     heuristic_claims,
@@ -104,3 +105,27 @@ def test_extract_pair_numbers_both_sides():
     )
     assert source[0]["id"] == "S1"
     assert target[0]["id"] == "T1"
+
+
+def test_drop_contained_removes_nested_claim():
+    """引述句和被引述内容被拆成两条时，只保留更完整的那条。"""
+    claims = [
+        {"id": "S1", "text": "研究团队表示，结果仍需在更大样本中验证。", "kind": "attribution"},
+        {"id": "S2", "text": "结果仍需在更大样本中验证。", "kind": "stance"},
+        {"id": "S3", "text": "该研究于2024年发布。", "kind": "numeric"},
+    ]
+    kept = drop_contained(claims, prefix="S")
+    assert [c["text"] for c in kept] == [
+        "研究团队表示，结果仍需在更大样本中验证。",
+        "该研究于2024年发布。",
+    ]
+    assert [c["id"] for c in kept] == ["S1", "S2"]
+
+
+def test_drop_contained_keeps_independent_claims():
+    assert drop_contained([], prefix="T") == []
+    claims = [
+        {"id": "T1", "text": "The study was published in 2024.", "kind": "numeric"},
+        {"id": "T2", "text": "It included 120 participants.", "kind": "numeric"},
+    ]
+    assert len(drop_contained(claims, prefix="T")) == 2

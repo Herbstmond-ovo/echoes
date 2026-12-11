@@ -35,7 +35,8 @@ _SYSTEM_PROMPT = """你是跨语言信息分析系统的信息抽取模块。把
 2. 保留原文的限定条件（时间、范围、否定、条件、程度），不要改写、不要补充、不要推论。
 3. 不要跨句合并信息；不要把事实和评价塞进同一条。
 4. text 必须能在原文中找到依据，尽量沿用原文措辞。
-5. 只输出 JSON，不要任何解释性文字。
+5. 同一条信息只能出现在一条主张里：如果某条主张只是另一条主张的组成部分（例如引述句里被引述的那句话），只保留信息更完整的那条，不要重复列出。
+6. 只输出 JSON，不要任何解释性文字。
 
 kind 取值（只能是以下五个之一）：
 - fact：事实陈述（人物、机构、时间、地点、事件）
@@ -70,6 +71,41 @@ def _optional_list(value: Any) -> list[str]:
     if isinstance(value, str) and value.strip():
         return [value.strip()]
     return []
+
+
+_PUNCT_RE = re.compile(r"[\s，。！？、；：“”‘’（）()\[\]【】,.!?;:'\"]+")
+
+
+def _canonical(text: str) -> str:
+    """归一化后用于判断两条主张是否互相包含（去空白、标点，转小写）。"""
+    return _PUNCT_RE.sub("", str(text or "")).lower()
+
+
+def drop_contained(claims: list[dict], prefix: str) -> list[dict]:
+    """去掉被更长主张完整包含的重复主张，并重新编号。
+
+    典型场景：模型把「研究团队表示，结果仍需验证」和「结果仍需验证」当成两条。
+    下游会把它们分别对齐，同一条信息被重复计分，甚至把其中一条误判成"遗漏"。
+    """
+    if len(claims) < 2:
+        for index, claim in enumerate(claims, 1):
+            claim["id"] = f"{prefix}{index}"
+        return claims
+
+    canon = [_canonical(claim.get("text", "")) for claim in claims]
+    kept: list[dict] = []
+    for index, claim in enumerate(claims):
+        current = canon[index]
+        nested = any(
+            other != index and current and current != canon[other] and current in canon[other]
+            for other in range(len(claims))
+        )
+        if not nested:
+            kept.append(claim)
+
+    for index, claim in enumerate(kept, 1):
+        claim["id"] = f"{prefix}{index}"
+    return kept
 
 
 def normalize_claims(raw: dict, prefix: str, max_claims: int = MAX_CLAIMS) -> list[dict]:
@@ -213,16 +249,19 @@ def extract_claims(
     if not stripped:
         return []
 
+    claims: list[dict] = []
     if use_llm and is_available():
         try:
             claims = _extract_with_llm(stripped, prefix, language or "未指定", max_claims)
-            if claims:
-                return claims
         except LLMError:
             # 失败即降级，但不能把降级结果伪装成模型结论
-            pass
+            claims = []
 
-    return heuristic_claims(stripped, prefix, max_claims)
+    if not claims:
+        claims = heuristic_claims(stripped, prefix, max_claims)
+
+    # 模型可能把同一条信息拆成"引述句 + 被引述内容"两条，这里去掉被包含的那条
+    return drop_contained(claims, prefix)
 
 
 def extract_pair(
