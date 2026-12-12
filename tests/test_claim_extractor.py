@@ -6,6 +6,7 @@ prompt 的质量无法在这里验证，那需要人工抽检真实样本。
 
 from __future__ import annotations
 
+from src.llm_client import LLMError
 from src.claim_extractor import (
     CLAIM_KINDS,
     drop_contained,
@@ -129,3 +130,27 @@ def test_drop_contained_keeps_independent_claims():
         {"id": "T2", "text": "It included 120 participants.", "kind": "numeric"},
     ]
     assert len(drop_contained(claims, prefix="T")) == 2
+
+
+def test_extract_claims_warns_when_model_fails(monkeypatch, capsys):
+    """模型调用失败时必须留下痕迹，不能悄悄降级。"""
+    from src import claim_extractor
+
+    def boom(*args, **kwargs):
+        raise LLMError("模拟的调用失败")
+
+    monkeypatch.setattr(claim_extractor, "is_available", lambda: True)
+    monkeypatch.setattr(claim_extractor, "complete_json", boom)
+
+    claims = extract_claims(SAMPLE_ZH)
+    assert all(c["method"] == "heuristic" for c in claims)
+    err = capsys.readouterr().err
+    assert "降级" in err
+    assert "模拟的调用失败" in err
+
+
+def test_extract_claims_stays_silent_when_llm_disabled(capsys):
+    """显式关闭模型时不该报警——那不是失败，是选择。"""
+    extract_claims(SAMPLE_ZH, use_llm=False)
+    assert capsys.readouterr().err == ""
+

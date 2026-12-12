@@ -154,23 +154,36 @@ def complete_json(
     temperature: float = 0.0,
     timeout: float = DEFAULT_TIMEOUT,
     max_retries: int = 2,
+    parse_retries: int = 1,
     model: Optional[str] = None,
 ) -> dict:
     """请求一段 JSON 并解析成 dict。
 
     失败时抛 LLMError / LLMNotConfigured，调用方必须显式处理，
     不能把"没拿到结果"当成"模型认为没有内容"。
+
+    parse_retries 只作用于"返回的不是合法 JSON"：模型偶尔会夹带解释文字，
+    再要一次通常就好了。网络层重试由 _chat 负责，这里不重复。
     """
-    content = _chat(
-        system,
-        user,
-        temperature=temperature,
-        timeout=timeout,
-        max_retries=max_retries,
-        model=model,
-        json_mode=True,
-    )
-    return _parse_json_object(content)
+    last_error: Optional[LLMError] = None
+    for attempt in range(parse_retries + 1):
+        content = _chat(
+            system,
+            user,
+            temperature=temperature,
+            timeout=timeout,
+            max_retries=max_retries,
+            model=model,
+            json_mode=True,
+        )
+        try:
+            return _parse_json_object(content)
+        except LLMError as exc:
+            last_error = exc
+            if attempt >= parse_retries:
+                raise
+
+    raise last_error  # pragma: no cover - 循环内必然 return 或 raise
 
 
 def complete_text(

@@ -20,6 +20,7 @@ method 字段只有两个值：
 from __future__ import annotations
 
 import re
+import sys
 from typing import Any, Optional
 
 from .llm_client import LLMError, complete_json, is_available
@@ -261,21 +262,32 @@ def extract_claims(
     use_llm    False 时强制走启发式，供测试和离线演示使用
 
     返回 list[dict]，字段见模块说明。模型不可用时返回 method="heuristic" 的结果，
-    调用方可以用它区分"模型判断"和"规则切分"。
+    并向 stderr 打印一行警告——调用方可以用 method 字段区分"模型判断"和"规则切分"，
+    也可以用警告判断这一步是否悄悄降级过。
     """
     stripped = (text or "").strip()
     if not stripped:
         return []
 
     claims: list[dict] = []
+    degraded_reason = ""
+
     if use_llm and is_available():
         try:
             claims = _extract_with_llm(stripped, prefix, language or "未指定", max_claims)
-        except LLMError:
-            # 失败即降级，但不能把降级结果伪装成模型结论
-            claims = []
+        except LLMError as exc:
+            # 失败即降级，但不能把降级结果伪装成模型结论，也不能悄无声息。
+            degraded_reason = str(exc) or exc.__class__.__name__
+        else:
+            if not claims:
+                degraded_reason = "模型返回了 0 条主张"
 
     if not claims:
+        if degraded_reason:
+            print(
+                "[warn] 模型抽取未生效，已降级为分句（method=heuristic）：" + degraded_reason,
+                file=sys.stderr,
+            )
         claims = heuristic_claims(stripped, prefix, max_claims)
 
     # 模型可能把同一条信息拆成"引述句 + 被引述内容"两条，这里去掉被包含的那条
