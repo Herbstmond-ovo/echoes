@@ -9,6 +9,7 @@ Markdown 报告，供 app.py 展示与导出。
 
 from __future__ import annotations
 
+import html
 from typing import Optional
 
 STATUS_LABELS = {
@@ -27,8 +28,8 @@ def _text(value) -> str:
 
 
 def _cell(value) -> str:
-    text = _text(value) or "—"
-    return text.replace("|", "\\|").replace("\n", " ")
+    text = html.escape(_text(value) or "—", quote=False)
+    return text.replace("|", "\\|").replace("\n", " ").replace("\r", " ")
 
 
 def _claim_texts(claims: list[dict]) -> dict[str, str]:
@@ -60,10 +61,10 @@ def _optional(value, digits: int = 2) -> str:
         return "—"
 
 
-def _side(claim_id: Optional[str], text: str, side: str) -> str:
+def _side(claim_id: Optional[str], text: str, missing_label: str) -> str:
     if claim_id is None:
-        return "—" if not text else f"—（仅{side}）"
-    return text or f"{claim_id}（原文缺失）"
+        return f"—（{missing_label}）"
+    return text or "—（主张文本缺失）"
 
 
 def generate_report(
@@ -74,6 +75,8 @@ def generate_report(
     source_metadata: Optional[dict] = None,
     degraded_reasons: Optional[list[str]] = None,
     alignment_method: Optional[str] = None,
+    unstable: bool = False,
+    stability: Optional[dict] = None,
 ) -> str:
     """生成 Markdown 评估报告，返回完整报告文本。
 
@@ -91,6 +94,7 @@ def generate_report(
     source_texts = _claim_texts(source_claims)
     target_texts = _claim_texts(target_claims)
     reasons = [str(reason).strip() for reason in (degraded_reasons or []) if str(reason).strip()]
+    stability = stability if isinstance(stability, dict) else {}
 
     lines: list[str] = ["# 跨语言信息保真度评估报告", ""]
 
@@ -149,8 +153,8 @@ def generate_report(
         status = _text(item.get("status"))
         lines.append(
             "| {source} | {target} | {status} | {confidence} | {detail} | {tone} | {reason} | {method} |".format(
-                source=_cell(_side(source_id, source_texts.get(source_id, ""), "原文遗漏")),
-                target=_cell(_side(target_id, target_texts.get(target_id, ""), "译文新增")),
+                source=_cell(_side(source_id, source_texts.get(source_id, ""), "仅译文")),
+                target=_cell(_side(target_id, target_texts.get(target_id, ""), "仅原文")),
                 status=_cell(STATUS_LABELS.get(status, status or "—")),
                 confidence=_optional(item.get("confidence")),
                 detail=_optional(item.get("detail_score")),
@@ -183,6 +187,14 @@ def generate_report(
         lines.append("- 没有 `needs_review` 项；仍建议抽样人工核对。")
     if low_confidence:
         lines.append(f"- 有 {len(low_confidence)} 条对齐项置信度低于 0.60，建议优先复核。")
+    if unstable:
+        runs = stability.get("attempted") or stability.get("runs") or "多"
+        status_changes = stability.get("status_changes", "?")
+        score_changes = stability.get("score_changes", "?")
+        lines.append(
+            f"- 多轮对齐结果不一致（运行 {runs} 轮，状态变化 {status_changes} 处，"
+            f"分数变化 {score_changes} 处）；分数为聚合值，必须逐条复核。"
+        )
 
     counts = evaluation.get("counts")
     if isinstance(counts, dict) and counts:
