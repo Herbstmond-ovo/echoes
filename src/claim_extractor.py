@@ -85,7 +85,28 @@ _USER_TEMPLATE = """语言：{language}
 
 {text}"""
 
-_SENTENCE_PATTERN = re.compile(r"[^。！？!?；;\n]+[。！？!?；;]?")
+_SENTENCE_PATTERN = re.compile(
+    r"[^。！？!?；;\n]+?(?:[。！？!?；;]+|\.(?!\d)(?=\s|$)|$)"
+)
+_ABBREVIATIONS = {
+    "mr",
+    "mrs",
+    "ms",
+    "dr",
+    "prof",
+    "sr",
+    "jr",
+    "st",
+    "vs",
+    "etc",
+    "e.g",
+    "i.e",
+    "no",
+    "fig",
+    "al",
+    "u.s",
+    "u.k",
+}
 
 
 def _optional_text(value: Any) -> Optional[str]:
@@ -181,14 +202,27 @@ def normalize_claims(raw: dict, prefix: str, max_claims: int = MAX_CLAIMS) -> li
     return claims
 
 
+def _is_abbreviation(sentence: str) -> bool:
+    """判断句尾的点是否属于 Dr./e.g./U.S. 这类缩写。"""
+    stripped = sentence.rstrip()
+    if not stripped.endswith("."):
+        return False
+    match = re.search(r"([A-Za-z.]+)\.$", stripped)
+    return bool(match and match.group(1).lower() in _ABBREVIATIONS)
+
+
 def split_sentences(text: str) -> list[str]:
-    """按标点和换行切句，仅用于兜底，不构成跨语言对齐。"""
-    sentences = []
+    """按中英文标点和换行切句，仅用于兜底，不构成跨语言对齐。"""
+    sentences: list[str] = []
     for match in _SENTENCE_PATTERN.findall(text or ""):
         sentence = match.strip()
-        if len(sentence) >= 3:
+        if not sentence:
+            continue
+        if sentences and _is_abbreviation(sentences[-1]):
+            sentences[-1] = f"{sentences[-1]} {sentence}"
+        else:
             sentences.append(sentence)
-    return sentences
+    return [sentence for sentence in sentences if len(sentence) >= 3]
 
 
 def heuristic_claims(text: str, prefix: str, max_claims: int = MAX_CLAIMS) -> list[dict]:
@@ -212,8 +246,12 @@ def heuristic_claims(text: str, prefix: str, max_claims: int = MAX_CLAIMS) -> li
     return claims
 
 
+def _hard_split(text: str, size: int) -> list[str]:
+    return [text[index : index + size] for index in range(0, len(text), size)]
+
+
 def _chunks(text: str, size: int = CHUNK_CHARS) -> list[str]:
-    """超长文本按段落切块，避免一次请求塞爆上下文。"""
+    """超长文本按段落切块；单段仍超长时按字符硬切，避免整段发送。"""
     if len(text) <= size:
         return [text]
 
@@ -222,6 +260,12 @@ def _chunks(text: str, size: int = CHUNK_CHARS) -> list[str]:
     for paragraph in re.split(r"\n\s*\n", text):
         paragraph = paragraph.strip()
         if not paragraph:
+            continue
+        if len(paragraph) > size:
+            if current:
+                chunks.append(current)
+                current = ""
+            chunks.extend(_hard_split(paragraph, size))
             continue
         if current and len(current) + len(paragraph) + 2 > size:
             chunks.append(current)
@@ -283,15 +327,18 @@ def extract_claims(
     claims: list[dict] = []
     degraded_reason = ""
 
-    if use_llm and is_available():
-        try:
-            claims = _extract_with_llm(stripped, prefix, language or "未指定", max_claims)
-        except LLMError as exc:
-            # 失败即降级，但不能把降级结果伪装成模型结论，也不能悄无声息。
-            degraded_reason = str(exc) or exc.__class__.__name__
+    if use_llm:
+        if not is_available():
+            degraded_reason = "未配置 OPENAI_API_KEY，无法调用抽取模型"
         else:
-            if not claims:
-                degraded_reason = "模型返回了 0 条主张"
+            try:
+                claims = _extract_with_llm(stripped, prefix, language or "未指定", max_claims)
+            except LLMError as exc:
+                # 失败即降级，但不能把降级结果伪装成模型结论，也不能悄无声息。
+                degraded_reason = str(exc) or exc.__class__.__name__
+            else:
+                if not claims:
+                    degraded_reason = "模型返回了 0 条主张"
 
     if not claims:
         if degraded_reason:

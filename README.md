@@ -37,7 +37,9 @@ Echoes 是一个跨语言信息传播分析原型，用于比较原文与译文�
 
 需要 Python 3.10 或更新版本。在仓库根目录安装 requirements.txt 中的依赖，然后运行 streamlit run app.py，网页会在本机打开。
 
-如需启用 LLM 分析，将 .env.example 复制为 .env，填入 OPENAI_API_KEY；可通过 OPENAI_MODEL 指定模型。配置密钥后，文本会发送给所配置的模型服务进行分析。请勿提交包含真实密钥的 .env 文件。
+如需启用 LLM 分析，将 .env.example 复制为 .env，填入 OPENAI_API_KEY；可通过 OPENAI_MODEL 指定模型。使用国内中转、DeepSeek 或其他兼容 OpenAI 协议的服务时，必须同时填写 OPENAI_BASE_URL，否则请求会走默认 OpenAI 地址。配置密钥后，文本会发送给所配置的模型服务进行分析。请勿提交包含真实密钥的 .env 文件。
+
+对齐默认运行两轮以降低单次随机波动（ALIGNMENT_RUNS，设为 1 可降低成本）；多轮状态或分数不一致时，结果会标记为“不稳定”，报告和界面会提示复核。OPENAI_MAX_TOKENS 可覆盖默认输出上限。
 
 ## CSV 格式
 

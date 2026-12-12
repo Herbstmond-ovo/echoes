@@ -42,6 +42,33 @@ def test_heuristic_ids_and_method():
 def test_heuristic_uses_given_prefix():
     claims = heuristic_claims("The study was published in 2024. It included 120 participants.", prefix="T")
     assert claims[0]["id"].startswith("T")
+    assert len(claims) == 2
+
+
+def test_split_sentences_handles_english_periods_and_decimals():
+    sentences = split_sentences("The study was published in 2024. It included 120 participants.")
+    assert len(sentences) == 2
+    assert sentences[0].endswith(".")
+
+    decimal = split_sentences("The rate was 3.14. It rose later.")
+    assert len(decimal) == 2
+    assert decimal[0] == "The rate was 3.14."
+
+
+def test_split_sentences_keeps_common_abbreviations():
+    sentences = split_sentences("Dr. Smith led the study. It was published.")
+    assert len(sentences) == 2
+    assert sentences[0] == "Dr. Smith led the study."
+
+
+def test_chunks_hard_splits_oversized_paragraph():
+    from src.claim_extractor import _chunks
+
+    text = "x" * 2500
+    chunks = _chunks(text, size=2000)
+    assert len(chunks) == 2
+    assert all(len(chunk) <= 2000 for chunk in chunks)
+    assert "".join(chunks) == text
 
 
 def test_extract_claims_without_llm_never_calls_model():
@@ -153,4 +180,14 @@ def test_extract_claims_stays_silent_when_llm_disabled(capsys):
     """显式关闭模型时不该报警——那不是失败，是选择。"""
     extract_claims(SAMPLE_ZH, use_llm=False)
     assert capsys.readouterr().err == ""
+
+
+def test_extract_claims_warns_when_key_is_missing(monkeypatch, capsys):
+    from src import claim_extractor
+
+    monkeypatch.setattr(claim_extractor, "is_available", lambda: False)
+    claims = extract_claims(SAMPLE_ZH)
+    assert all(claim["method"] == "heuristic" for claim in claims)
+    err = capsys.readouterr().err
+    assert "未配置 OPENAI_API_KEY" in err
 

@@ -8,6 +8,7 @@
 from __future__ import annotations
 
 import csv
+import logging
 from pathlib import Path
 from typing import Iterable, Optional
 
@@ -15,6 +16,21 @@ from .alignment import align_claims
 from .claim_extractor import extract_pair
 from .evaluator import evaluate
 from .report import generate_report
+
+logger = logging.getLogger(__name__)
+
+
+def _unassessed(evaluation: dict, note: str) -> dict:
+    """整篇降级时清空自动评分，只保留状态计数和证据明细。"""
+    dimensions = evaluation.get("dimensions")
+    if isinstance(dimensions, dict):
+        for item in dimensions.values():
+            if isinstance(item, dict):
+                item["score"] = None
+    evaluation["overall_score"] = None
+    evaluation["evaluated_weight"] = 0.0
+    evaluation["note"] = note
+    return evaluation
 
 
 def analyze_pair(
@@ -64,6 +80,13 @@ def analyze_pair(
         source_metadata=metadata,
     )
     degraded_reasons = alignment.get("degraded_reasons") or []
+    unstable = bool(alignment.get("unstable"))
+    stability = alignment.get("stability") or {}
+    if alignment.get("degraded"):
+        evaluation = _unassessed(
+            evaluation,
+            "对齐结果不完整或存在非法项，已整篇退回人工复核，不输出自动评分。",
+        )
     report = generate_report(
         evaluation,
         alignment["alignments"],
@@ -72,6 +95,8 @@ def analyze_pair(
         source_metadata=metadata,
         degraded_reasons=degraded_reasons,
         alignment_method=alignment.get("method"),
+        unstable=unstable,
+        stability=stability,
     )
 
     return {
@@ -88,6 +113,8 @@ def analyze_pair(
         "alignment_method": alignment.get("method"),
         "degraded": bool(alignment.get("degraded")),
         "degraded_reasons": degraded_reasons,
+        "unstable": unstable,
+        "stability": stability,
         "report_markdown": report,
     }
 
@@ -97,6 +124,7 @@ def analyze_rows(rows: Iterable[dict], *, use_llm: bool = True) -> list[dict]:
     results: list[dict] = []
     for index, row in enumerate(rows, 1):
         if not isinstance(row, dict):
+            logger.warning("跳过第 %d 行：不是字典", index)
             continue
         source_text = (row.get("source_text") or "").strip()
         translated_text = (row.get("translated_text") or "").strip()

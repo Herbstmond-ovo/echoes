@@ -200,12 +200,12 @@ with st.sidebar:
 # 5. 页头
 # ============================================================
 
+st.title("Echoes｜跨语言信息保真度评估")
+st.caption("逐条对齐原文与译文的主张，量化信息在传播中的保留与流失。")
 st.markdown(
     """
     <div class="ec-hero">
-      <h1>Echoes｜跨语言信息保真度评估</h1>
-      <p>逐条对齐原文与译文的主张，量化信息在传播中的保留与流失。</p>
-      <div style="margin-top:12px">
+      <div style="margin-top:2px">
         <span class="ec-tag">单篇分析</span>
         <span class="ec-tag">CSV 批量</span>
         <span class="ec-tag">四维评分</span>
@@ -223,6 +223,9 @@ if not llm_ready:
         "不会输出自动评分。这是刻意设计的安全降级，不是程序出错。"
         "如需完整体验，请在仓库根目录配置 .env 后重启。"
     )
+
+use_llm = st.checkbox("使用模型分析", value=llm_ready)
+st.caption("关闭后单篇和批量都只做分句演示，不产生自动评分。")
 
 # ============================================================
 # 6. 结果展示区（单篇用）
@@ -253,6 +256,15 @@ def _render_result(result: dict) -> None:
             st.error(f"**本次结果整篇退回人工复核**：{reasons}")
         else:
             st.success("本次分析完成了自动对齐与评分。")
+        if result.get("unstable"):
+            stability = result.get("stability") or {}
+            st.warning(
+                "多轮对齐结果不一致"
+                f"（运行 {stability.get('attempted') or stability.get('runs') or '多'} 轮，"
+                f"状态变化 {stability.get('status_changes', '?')} 处，"
+                f"分数变化 {stability.get('score_changes', '?')} 处）；"
+                "以下分数为聚合值，建议逐条复核。"
+            )
         method = result.get("alignment_method") or "未记录"
         weight = evaluation.get("evaluated_weight") or 0
         st.caption(f"对齐方式：{method}｜评估权重覆盖：{weight * 100:.0f}%")
@@ -339,8 +351,6 @@ with tab_single:
         source_language = st.selectbox("原文语言", LANGUAGE_OPTIONS, index=0)
     with col_right:
         target_language = st.selectbox("译文语言", LANGUAGE_OPTIONS, index=0)
-        use_llm = st.checkbox("使用模型分析", value=llm_ready)
-        st.caption("关闭后只做分句演示，不产生自动评分。")
 
     default_source = EXAMPLE_SOURCE if st.session_state.get("example_loaded") else ""
     default_target = EXAMPLE_TARGET if st.session_state.get("example_loaded") else ""
@@ -391,7 +401,7 @@ with tab_batch:
             if st.button("开始批量分析", type="primary"):
                 with st.spinner(f"正在分析 {len(rows)} 条样本…"):
                     try:
-                        results = analyze_rows(rows, use_llm=llm_ready)
+                        results = analyze_rows(rows, use_llm=use_llm)
                     except Exception as exc:
                         st.error(f"批量分析失败：{exc}")
                         results = []
@@ -462,7 +472,11 @@ with tab_batch:
                                 "样本": item.get("sample_id"),
                                 "综合分": _score_text(item.get("evaluation", {}).get("overall_score")),
                                 "降级": "是" if item.get("degraded") else "否",
-                                "原因": "；".join(item.get("degraded_reasons") or []),
+                                "不稳定": "是" if item.get("unstable") else "否",
+                                "原因": "；".join(
+                                    list(item.get("degraded_reasons") or [])
+                                    + (["多轮对齐结果不一致"] if item.get("unstable") else [])
+                                ),
                             }
                             for item in results
                         ],
