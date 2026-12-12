@@ -168,11 +168,11 @@ def _fallback(
     }
 
 
-def _validate(result, source_ids: set[str], target_ids: set[str]) -> Optional[AlignmentResult]:
-    """校验并规范化模型返回的对齐结果。
+def _validate(result, source_ids: set[str], target_ids: set[str]) -> Optional[dict]:
+    """严格校验并规范化模型返回的对齐结果。
 
-    检查 status 是否属于 ALIGNMENT_STATUSES、source_id/target_id 是否存在于
-    输入主张中；非法项降级为 needs_review，整体不可用时触发 _fallback。
+    非法 status、非法 ID、重复使用主张 ID、单侧 status 与配对不一致，
+    都会把对应项改为 needs_review 并记录问题；整批没有有效项时返回 None。
     """
     if not isinstance(result, dict):
         return None
@@ -181,29 +181,60 @@ def _validate(result, source_ids: set[str], target_ids: set[str]) -> Optional[Al
         return None
 
     alignments: list[AlignmentItem] = []
+    issues: list[str] = []
     used_sources: set[str] = set()
     used_targets: set[str] = set()
-    for raw in raw_items:
+
+    for index, raw in enumerate(raw_items, 1):
         if not isinstance(raw, dict):
+            issues.append(f"第 {index} 条对齐项不是对象，已丢弃。")
             continue
 
         raw_status = _text(raw.get("status")).lower()
         status = raw_status if raw_status in ALIGNMENT_STATUSES else "needs_review"
+        if raw_status not in ALIGNMENT_STATUSES:
+            issues.append(f"第 {index} 条 status 非法，已改为 needs_review。")
 
         raw_source = _text(raw.get("source_id"))
         source_id = raw_source if raw_source in source_ids else None
         raw_target = _text(raw.get("target_id"))
         target_id = raw_target if raw_target in target_ids else None
+
+        if raw_source and source_id is None:
+            issues.append(f"第 {index} 条 source_id 不存在，整条改为 needs_review。")
+            status = "needs_review"
+        if raw_target and target_id is None:
+            issues.append(f"第 {index} 条 target_id 不存在，整条改为 needs_review。")
+            status = "needs_review"
+
         if source_id is None and target_id is None:
+            issues.append(f"第 {index} 条没有有效的主张 ID，已丢弃。")
             continue
         if source_id is not None and source_id in used_sources:
+            issues.append(f"第 {index} 条重复使用 source_id={source_id}，已丢弃。")
             continue
         if target_id is not None and target_id in used_targets:
+            issues.append(f"第 {index} 条重复使用 target_id={target_id}，已丢弃。")
             continue
+
+        if status == "omitted" and target_id is not None:
+            issues.append(f"第 {index} 条 status=omitted 却带有 target_id，已改为 needs_review。")
+            status = "needs_review"
+        elif status == "added" and source_id is not None:
+            issues.append(f"第 {index} 条 status=added 却带有 source_id，已改为 needs_review。")
+            status = "needs_review"
+        elif status in _BILATERAL_STATUSES and (source_id is None or target_id is None):
+            issues.append(f"第 {index} 条 status={status} 缺少一侧 ID，已改为 needs_review。")
+            status = "needs_review"
+
         if source_id is not None:
             used_sources.add(source_id)
         if target_id is not None:
             used_targets.add(target_id)
+
+        reason = _text(raw.get("reason"))
+        if status == "needs_review" and raw_status != "needs_review":
+            reason = (reason + "；" if reason else "") + "模型输出配对或状态不合法，已标记为需复核。"
 
         alignments.append(
             {
@@ -213,7 +244,7 @@ def _validate(result, source_ids: set[str], target_ids: set[str]) -> Optional[Al
                 "confidence": _number(raw.get("confidence")),
                 "detail_score": _number(raw.get("detail_score")),
                 "tone_score": _number(raw.get("tone_score")),
-                "reason": _text(raw.get("reason")),
+                "reason": reason,
                 "method": "llm",
             }
         )
@@ -226,6 +257,7 @@ def _validate(result, source_ids: set[str], target_ids: set[str]) -> Optional[Al
         "traceability_score": _number(result.get("traceability_score")),
         "traceability_reason": _text(result.get("traceability_reason")),
         "method": "llm",
+        "issues": _dedupe_reasons(issues),
     }
 
 
