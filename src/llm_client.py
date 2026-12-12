@@ -56,6 +56,15 @@ def _settings() -> tuple[str, str, Optional[str]]:
     return api_key, model, base_url
 
 
+def _max_tokens() -> int:
+    raw = (os.getenv("OPENAI_MAX_TOKENS") or "").strip()
+    try:
+        value = int(raw) if raw else DEFAULT_MAX_TOKENS
+    except ValueError:
+        return DEFAULT_MAX_TOKENS
+    return value if value > 0 else DEFAULT_MAX_TOKENS
+
+
 def is_available() -> bool:
     """是否配置了可用密钥。上层据此决定走模型还是走启发式。"""
     api_key, _, _ = _settings()
@@ -139,7 +148,7 @@ def _chat(
         ],
         "temperature": temperature,
         # 兼容多种兼容端点：部分服务只认 max_tokens，不认 max_completion_tokens
-        "max_tokens": DEFAULT_MAX_TOKENS,
+        "max_tokens": _max_tokens(),
     }
     if json_mode:
         request["response_format"] = {"type": "json_object"}

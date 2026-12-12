@@ -140,3 +140,22 @@ def test_parse_error_does_not_expose_model_output():
     assert "SENSITIVE" not in str(excinfo.value)
 
 
+def test_max_tokens_is_configurable(monkeypatch):
+    calls = []
+    completions = _FakeCompletions(calls)
+    client = SimpleNamespace(chat=SimpleNamespace(completions=completions))
+    monkeypatch.setenv("OPENAI_MAX_TOKENS", "123")
+    monkeypatch.setattr(llm_client, "_settings", lambda: ("test-key", "test-model", None))
+    monkeypatch.setattr(llm_client, "_build_client", lambda *args, **kwargs: client)
+
+    llm_client._chat(
+        "system",
+        "user",
+        temperature=0.0,
+        timeout=1.0,
+        max_retries=0,
+        model=None,
+        json_mode=False,
+    )
+
+    assert calls[0]["max_tokens"] == 123
