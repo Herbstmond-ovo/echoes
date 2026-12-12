@@ -246,8 +246,12 @@ def heuristic_claims(text: str, prefix: str, max_claims: int = MAX_CLAIMS) -> li
     return claims
 
 
+def _hard_split(text: str, size: int) -> list[str]:
+    return [text[index : index + size] for index in range(0, len(text), size)]
+
+
 def _chunks(text: str, size: int = CHUNK_CHARS) -> list[str]:
-    """超长文本按段落切块，避免一次请求塞爆上下文。"""
+    """超长文本按段落切块；单段仍超长时按字符硬切，避免整段发送。"""
     if len(text) <= size:
         return [text]
 
@@ -256,6 +260,12 @@ def _chunks(text: str, size: int = CHUNK_CHARS) -> list[str]:
     for paragraph in re.split(r"\n\s*\n", text):
         paragraph = paragraph.strip()
         if not paragraph:
+            continue
+        if len(paragraph) > size:
+            if current:
+                chunks.append(current)
+                current = ""
+            chunks.extend(_hard_split(paragraph, size))
             continue
         if current and len(current) + len(paragraph) + 2 > size:
             chunks.append(current)

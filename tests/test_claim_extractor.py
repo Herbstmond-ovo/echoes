@@ -61,6 +61,16 @@ def test_split_sentences_keeps_common_abbreviations():
     assert sentences[0] == "Dr. Smith led the study."
 
 
+def test_chunks_hard_splits_oversized_paragraph():
+    from src.claim_extractor import _chunks
+
+    text = "x" * 2500
+    chunks = _chunks(text, size=2000)
+    assert len(chunks) == 2
+    assert all(len(chunk) <= 2000 for chunk in chunks)
+    assert "".join(chunks) == text
+
+
 def test_extract_claims_without_llm_never_calls_model():
     claims = extract_claims(SAMPLE_ZH, use_llm=False)
     assert claims
