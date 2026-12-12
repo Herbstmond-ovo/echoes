@@ -17,6 +17,7 @@ OPENAI_BASE_URL  可选，兼容 OpenAI 协议的服务地址（国内中转、D
 from __future__ import annotations
 
 import json
+import logging
 import os
 import time
 from typing import Any, Optional
@@ -24,6 +25,8 @@ from typing import Any, Optional
 DEFAULT_MODEL = "gpt-4o-mini"
 DEFAULT_TIMEOUT = 60.0
 DEFAULT_MAX_TOKENS = 4096
+
+logger = logging.getLogger(__name__)
 
 _PLACEHOLDER_KEYS = {"", "your_openai_api_key", "sk-xxx"}
 
@@ -89,7 +92,8 @@ def _parse_json_object(content: str) -> dict:
     try:
         data = json.loads(text)
     except json.JSONDecodeError as exc:
-        raise LLMError(f"模型返回的不是合法 JSON：{text[:120]}") from exc
+        logger.debug("模型返回的 JSON 解析失败（长度 %d）：%s", len(text), text[:500])
+        raise LLMError(f"模型返回的不是合法 JSON（长度 {len(text)}）") from exc
     if not isinstance(data, dict):
         raise LLMError(f"模型返回的 JSON 顶层不是对象，而是 {type(data).__name__}")
     return data
@@ -107,6 +111,11 @@ def _is_fatal(exc: Exception) -> bool:
     return status in (400, 401, 402, 403, 404, 413, 422)
 
 
+def _error_label(exc: Exception) -> str:
+    status = getattr(exc, "status_code", None)
+    return f"HTTP {status}" if status is not None else type(exc).__name__
+
+
 def _chat(
     system: str,
     user: str,
@@ -118,7 +127,7 @@ def _chat(
     json_mode: bool,
 ) -> str:
     api_key, default_model, base_url = _settings()
-    if not is_available():
+    if not api_key or api_key in _PLACEHOLDER_KEYS:
         raise LLMNotConfigured("未配置 OPENAI_API_KEY，无法调用模型")
 
     client = _build_client(api_key, base_url, timeout)
@@ -145,12 +154,14 @@ def _chat(
             return choices[0].message.content or ""
         except Exception as exc:  # noqa: BLE001 - 需要统一转成 LLMError
             last_error = exc
+            logger.debug("LLM 请求失败：%s", exc)
             if _is_fatal(exc):
-                raise LLMError(f"模型拒绝请求：{exc}") from exc
+                raise LLMError(f"模型拒绝请求（{_error_label(exc)}）") from exc
             if attempt < max_retries:
                 time.sleep(1.5 * (attempt + 1))
 
-    raise LLMError(f"模型调用失败（已重试 {max_retries} 次）：{last_error}") from last_error
+    label = _error_label(last_error) if last_error is not None else "未知错误"
+    raise LLMError(f"模型调用失败（已尝试 {max_retries + 1} 次，{label}）") from last_error
 
 
 def complete_json(
