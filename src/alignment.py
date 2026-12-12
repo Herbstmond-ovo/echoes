@@ -24,6 +24,8 @@
 from __future__ import annotations
 
 import json
+import os
+import re
 from typing import Optional, TypedDict
 
 from .llm_client import LLMError, complete_json
@@ -38,6 +40,8 @@ ALIGNMENT_STATUSES = (
     "needs_review",
 )
 
+DEFAULT_ALIGNMENT_RUNS = 2
+MAX_ALIGNMENT_RUNS = 5
 COVERAGE_METHOD = "coverage"
 
 # status 与配对必须一致：这些状态要求两侧都有 id。
@@ -74,6 +78,8 @@ class AlignmentResult(TypedDict):
     - method: 整体对齐所用方法（"llm" 或 "heuristic"）。
     - degraded: 是否因抽取/对齐失败而整篇退回待复核。
     - degraded_reasons: 降级原因，报告据此提示读者。
+    - unstable: 多轮对齐的状态或分数是否不一致。
+    - stability: 多轮对齐的稳定性元信息。
     """
 
     alignments: list[AlignmentItem]
@@ -82,6 +88,8 @@ class AlignmentResult(TypedDict):
     method: str
     degraded: bool
     degraded_reasons: list[str]
+    unstable: bool
+    stability: dict[str, object]
 
 
 def _number(value) -> Optional[float]:
@@ -119,6 +127,34 @@ def _text(value) -> str:
     return str(value).strip() if value is not None else ""
 
 
+def _id_sort_key(value: Optional[str]) -> tuple[int, str, int, str]:
+    """按前缀+数字自然排序，保证 S2 在 S10 前。"""
+    text = "" if value is None else str(value).strip()
+    match = re.fullmatch(r"([A-Za-z]+)(\d+)", text)
+    if match:
+        return (0, match.group(1).upper(), int(match.group(2)), text)
+    return (1, text, 0, text)
+
+
+def _sorted_claims(claims: list[dict]) -> list[dict]:
+    return sorted(
+        (claim for claim in claims if _claim_id(claim) is not None),
+        key=lambda claim: _id_sort_key(_claim_id(claim)),
+    )
+
+
+def _alignment_sort_key(item: dict) -> tuple:
+    return (
+        _id_sort_key(item.get("source_id")),
+        _id_sort_key(item.get("target_id")),
+        str(item.get("status") or ""),
+    )
+
+
+def _sort_alignments(alignments: list[AlignmentItem]) -> list[AlignmentItem]:
+    return sorted(alignments, key=_alignment_sort_key)
+
+
 def _dedupe_reasons(reasons: list[str]) -> list[str]:
     seen: set[str] = set()
     result: list[str] = []
@@ -130,10 +166,44 @@ def _dedupe_reasons(reasons: list[str]) -> list[str]:
     return result
 
 
+def _stability(
+    *,
+    runs: int = 0,
+    attempted: int = 0,
+    unstable: bool = False,
+    status_changes: int = 0,
+    score_changes: int = 0,
+) -> dict[str, object]:
+    return {
+        "runs": runs,
+        "attempted": attempted,
+        "unstable": unstable,
+        "status_changes": status_changes,
+        "score_changes": score_changes,
+    }
+
+
+def _resolve_runs(runs: Optional[int]) -> int:
+    """解析对齐轮数；默认 2，可通过 ALIGNMENT_RUNS 覆盖。"""
+    if runs is None:
+        raw = os.getenv("ALIGNMENT_RUNS")
+        try:
+            runs = int(raw) if raw not in (None, "") else DEFAULT_ALIGNMENT_RUNS
+        except (TypeError, ValueError):
+            runs = DEFAULT_ALIGNMENT_RUNS
+    try:
+        value = int(runs)
+    except (TypeError, ValueError):
+        value = DEFAULT_ALIGNMENT_RUNS
+    return max(1, min(MAX_ALIGNMENT_RUNS, value))
+
+
 def _fallback(
     source_claims: list[dict],
     target_claims: list[dict],
     degraded_reasons: Optional[list[str]] = None,
+    *,
+    stability: Optional[dict[str, object]] = None,
 ) -> AlignmentResult:
     """无模型可用或模型输出不可解析时的回退对齐。
 
@@ -141,6 +211,8 @@ def _fallback(
     detail_score/tone_score/traceability_score 均为 None；不推断遗漏或增添。
     """
     reasons = _dedupe_reasons(list(degraded_reasons or []))
+    source_claims = _sorted_claims(source_claims)
+    target_claims = _sorted_claims(target_claims)
     pair_count = max(len(source_claims), len(target_claims))
     alignments: list[AlignmentItem] = []
     for index in range(pair_count):
@@ -158,13 +230,16 @@ def _fallback(
                 "method": "heuristic",
             }
         )
+    stability = stability or _stability()
     return {
-        "alignments": alignments,
+        "alignments": _sort_alignments(alignments),
         "traceability_score": None,
         "traceability_reason": "无模型判断，来源可追溯性未评估。",
         "method": "heuristic",
         "degraded": bool(reasons),
         "degraded_reasons": reasons,
+        "unstable": bool(stability.get("unstable")),
+        "stability": stability,
     }
 
 
@@ -253,7 +328,7 @@ def _validate(result, source_ids: set[str], target_ids: set[str]) -> Optional[di
         return None
 
     return {
-        "alignments": alignments,
+        "alignments": _sort_alignments(alignments),
         "traceability_score": _number(result.get("traceability_score")),
         "traceability_reason": _text(result.get("traceability_reason")),
         "method": "llm",
@@ -284,7 +359,7 @@ def _complete_coverage(
     missing_targets: list[str] = []
 
     seen_sources: set[str] = set()
-    for claim in source_claims:
+    for claim in _sorted_claims(source_claims):
         claim_id = _claim_id(claim)
         if claim_id is None or claim_id in covered_sources or claim_id in seen_sources:
             continue
@@ -304,7 +379,7 @@ def _complete_coverage(
         )
 
     seen_targets: set[str] = set()
-    for claim in target_claims:
+    for claim in _sorted_claims(target_claims):
         claim_id = _claim_id(claim)
         if claim_id is None or claim_id in covered_targets or claim_id in seen_targets:
             continue
@@ -336,7 +411,119 @@ def _complete_coverage(
             + _summarize_ids(missing_targets)
             + " 的对齐项，已整篇降级。"
         )
-    return completed, issues
+    return _sort_alignments(completed), issues
+
+
+def _median(values: list[Optional[float]]) -> Optional[float]:
+    numbers = [value for value in values if isinstance(value, (int, float)) and not isinstance(value, bool)]
+    if not numbers:
+        return None
+    numbers.sort()
+    middle = len(numbers) // 2
+    if len(numbers) % 2:
+        return float(numbers[middle])
+    return (float(numbers[middle - 1]) + float(numbers[middle])) / 2.0
+
+
+def _values_changed(values: list[Optional[float]]) -> bool:
+    normalized = {None if value is None else round(float(value), 6) for value in values}
+    return len(normalized) > 1
+
+
+def _merge_runs(results: list[dict], attempted: int) -> AlignmentResult:
+    """合并多轮对齐：多数状态 + 中位数分数，并标记不一致。"""
+    per_key: dict[tuple[Optional[str], Optional[str]], list[tuple[dict, dict]]] = {}
+    for result in results:
+        for item in result.get("alignments") or []:
+            key = (item.get("source_id"), item.get("target_id"))
+            per_key.setdefault(key, []).append((result, item))
+
+    merged: list[AlignmentItem] = []
+    status_changes = 0
+    score_changes = 0
+
+    for key, entries in per_key.items():
+        items = [item for _, item in entries]
+        statuses = [str(item.get("status") or "") for item in items]
+        status_counts: dict[str, int] = {}
+        for status in statuses:
+            status_counts[status] = status_counts.get(status, 0) + 1
+        top_status, top_count = max(status_counts.items(), key=lambda pair: pair[1])
+        if len(status_counts) == 1 and len(items) == len(results):
+            status = statuses[0]
+        elif top_count > len(items) / 2 and len(items) == len(results):
+            status = top_status
+            status_changes += 1
+        else:
+            status = "needs_review"
+            status_changes += 1
+
+        scores: dict[str, Optional[float]] = {}
+        for field in ("confidence", "detail_score", "tone_score"):
+            values = [item.get(field) for item in items]
+            if field != "confidence" and _values_changed(values):
+                score_changes += 1
+            scores[field] = _median(values)
+
+        reasons = [
+            _text(item.get("reason"))
+            for item in items
+            if _text(item.get("reason"))
+        ]
+        reason = reasons[0] if reasons else ""
+        if status == "needs_review" and any(value != "needs_review" for value in statuses):
+            reason = (reason + "；" if reason else "") + "多轮对齐结果不一致，已标记为需复核。"
+        methods = {str(item.get("method") or "llm") for item in items}
+        method = methods.pop() if len(methods) == 1 else "llm"
+
+        merged.append(
+            {
+                "source_id": key[0],
+                "target_id": key[1],
+                "status": status,
+                "confidence": scores["confidence"],
+                "detail_score": scores["detail_score"],
+                "tone_score": scores["tone_score"],
+                "reason": reason,
+                "method": method,
+            }
+        )
+
+    traceability_values = [result.get("traceability_score") for result in results]
+    if _values_changed(traceability_values):
+        score_changes += 1
+    traceability_score = _median(traceability_values)
+    traceability_reason = next(
+        (
+            _text(result.get("traceability_reason"))
+            for result in results
+            if _text(result.get("traceability_reason"))
+        ),
+        "",
+    )
+
+    reasons: list[str] = []
+    for result in results:
+        reasons.extend(result.get("degraded_reasons") or [])
+    degraded = any(bool(result.get("degraded")) for result in results)
+    unstable = status_changes > 0 or score_changes > 0 or len(results) != attempted
+
+    return {
+        "alignments": _sort_alignments(merged),
+        "traceability_score": traceability_score,
+        "traceability_reason": traceability_reason,
+        "method": "llm",
+        "degraded": degraded,
+        "degraded_reasons": _dedupe_reasons(reasons),
+        "unstable": unstable,
+        "stability": _stability(
+            runs=len(results),
+            attempted=attempted,
+            unstable=unstable,
+            status_changes=status_changes,
+            score_changes=score_changes,
+        ),
+    }
 
 
 def _degradation_reasons(
@@ -391,6 +578,7 @@ def align_claims(
     *,
     source_text: Optional[str] = None,
     target_text: Optional[str] = None,
+    runs: Optional[int] = None,
 ) -> AlignmentResult:
     """对齐原文主张与译文主张，返回 AlignmentResult。
 
@@ -415,45 +603,72 @@ def align_claims(
     if reasons:
         return _fallback(source_claims, target_claims, reasons)
 
+    sorted_sources = _sorted_claims(source_claims)
+    sorted_targets = _sorted_claims(target_claims)
     payload = {
         "source_claims": [
             {"id": _claim_id(claim), "text": _claim_text(claim)}
-            for claim in source_claims
-            if _claim_id(claim) is not None
+            for claim in sorted_sources
         ],
         "target_claims": [
             {"id": _claim_id(claim), "text": _claim_text(claim)}
-            for claim in target_claims
-            if _claim_id(claim) is not None
+            for claim in sorted_targets
         ],
     }
-
-    try:
-        raw = complete_json(
-            _SYSTEM_PROMPT,
-            "请对齐以下主张：\n" + json.dumps(payload, ensure_ascii=False),
-        )
-    except LLMError as exc:
-        return _fallback(
-            source_claims,
-            target_claims,
-            [f"对齐模型调用失败：{exc}"],
-        )
-
-    validated = _validate(raw, source_ids, target_ids)
-    if validated is None:
-        return _fallback(
-            source_claims,
-            target_claims,
-            ["对齐模型返回的结果无法解析，或没有任何有效对齐项。"],
-        )
-
-    completed, coverage_issues = _complete_coverage(
-        validated["alignments"], source_claims, target_claims
+    user_prompt = "请对齐以下主张：\n" + json.dumps(
+        payload,
+        ensure_ascii=False,
+        sort_keys=True,
+        separators=(",", ":"),
     )
-    issues = _dedupe_reasons(list(validated.get("issues") or []) + coverage_issues)
-    validated["alignments"] = completed
-    validated["degraded"] = bool(issues)
-    validated["degraded_reasons"] = issues
-    validated.pop("issues", None)
-    return validated
+
+    requested_runs = _resolve_runs(runs)
+    successes: list[dict] = []
+    run_errors: list[str] = []
+
+    for run_index in range(1, requested_runs + 1):
+        try:
+            raw = complete_json(_SYSTEM_PROMPT, user_prompt)
+        except LLMError as exc:
+            run_errors.append(f"第 {run_index} 轮对齐模型调用失败：{exc}")
+            continue
+
+        validated = _validate(raw, source_ids, target_ids)
+        if validated is None:
+            run_errors.append(f"第 {run_index} 轮对齐模型返回的结果无法解析，或没有任何有效对齐项。")
+            continue
+
+        completed, coverage_issues = _complete_coverage(
+            validated["alignments"], sorted_sources, sorted_targets
+        )
+        issues = _dedupe_reasons(list(validated.get("issues") or []) + coverage_issues)
+        validated["alignments"] = completed
+        validated["degraded"] = bool(issues)
+        validated["degraded_reasons"] = issues
+        validated.pop("issues", None)
+        successes.append(validated)
+
+    if not successes:
+        return _fallback(
+            source_claims,
+            target_claims,
+            run_errors or ["对齐模型未返回有效结果。"],
+            stability=_stability(
+                runs=0,
+                attempted=requested_runs,
+                unstable=bool(run_errors),
+            ),
+        )
+
+    merged = _merge_runs(successes, requested_runs)
+    if run_errors:
+        merged["degraded"] = True
+        merged["unstable"] = True
+        merged["degraded_reasons"] = _dedupe_reasons(
+            run_errors + list(merged.get("degraded_reasons") or [])
+        )
+        merged["stability"]["unstable"] = True
+        merged["stability"]["attempted"] = requested_runs
+        if not merged["stability"].get("runs"):
+            merged["stability"]["runs"] = len(successes)
+    return merged
