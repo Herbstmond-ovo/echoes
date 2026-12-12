@@ -18,6 +18,24 @@ class _FakeStatusError(Exception):
         self.status_code = status
 
 
+def _response(content: str = "ok"):
+    return SimpleNamespace(
+        choices=[SimpleNamespace(message=SimpleNamespace(content=content))]
+    )
+
+
+class _FakeCompletions:
+    def __init__(self, calls, *, fail_on_json_mode=False):
+        self.calls = calls
+        self.fail_on_json_mode = fail_on_json_mode
+
+    def create(self, **kwargs):
+        self.calls.append(dict(kwargs))
+        if self.fail_on_json_mode and "response_format" in kwargs:
+            raise _FakeStatusError(400)
+        return _response()
+
+
 class _FailingCompletions:
     def __init__(self, calls):
         self.calls = calls
@@ -67,6 +85,30 @@ def test_is_fatal_leaves_retryable_errors_alone():
         assert not llm_client._is_fatal(_FakeStatusError(status))
 
     assert not llm_client._is_fatal(RuntimeError("没有 status_code"))
+
+
+def test_chat_retries_without_response_format_on_400(monkeypatch):
+    calls = []
+    completions = _FakeCompletions(calls, fail_on_json_mode=True)
+    client = SimpleNamespace(chat=SimpleNamespace(completions=completions))
+
+    monkeypatch.setattr(llm_client, "_settings", lambda: ("test-key", "test-model", None))
+    monkeypatch.setattr(llm_client, "_build_client", lambda *args, **kwargs: client)
+
+    result = llm_client._chat(
+        "system",
+        "user",
+        temperature=0.0,
+        timeout=1.0,
+        max_retries=0,
+        model=None,
+        json_mode=True,
+    )
+
+    assert result == "ok"
+    assert len(calls) == 2
+    assert "response_format" in calls[0]
+    assert "response_format" not in calls[1]
 
 
 def test_chat_error_does_not_expose_raw_exception(monkeypatch):

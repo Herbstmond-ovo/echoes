@@ -145,7 +145,9 @@ def _chat(
         request["response_format"] = {"type": "json_object"}
 
     last_error: Optional[Exception] = None
-    for attempt in range(max_retries + 1):
+    json_fallback_used = False
+    attempt = 0
+    while attempt <= max_retries:
         try:
             response = client.chat.completions.create(**request)
             choices = getattr(response, "choices", None) or []
@@ -155,13 +157,30 @@ def _chat(
         except Exception as exc:  # noqa: BLE001 - 需要统一转成 LLMError
             last_error = exc
             logger.debug("LLM 请求失败：%s", exc)
+            status = getattr(exc, "status_code", None)
+
+            # 某些兼容端点不支持 response_format；只在 400 时去掉它重试一次。
+            if (
+                status == 400
+                and json_mode
+                and not json_fallback_used
+                and "response_format" in request
+            ):
+                request.pop("response_format", None)
+                json_fallback_used = True
+                logger.warning("模型不支持 response_format，已去掉该参数重试一次。")
+                continue
+
             if _is_fatal(exc):
                 raise LLMError(f"模型拒绝请求（{_error_label(exc)}）") from exc
             if attempt < max_retries:
                 time.sleep(1.5 * (attempt + 1))
+                attempt += 1
+                continue
+            break
 
     label = _error_label(last_error) if last_error is not None else "未知错误"
-    raise LLMError(f"模型调用失败（已尝试 {max_retries + 1} 次，{label}）") from last_error
+    raise LLMError(f"模型调用失败（已尝试 {attempt + 1} 次，{label}）") from last_error
 
 
 def complete_json(
