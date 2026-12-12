@@ -182,4 +182,12 @@ def test_extract_claims_stays_silent_when_llm_disabled(capsys):
     assert capsys.readouterr().err == ""
 
 
+def test_extract_claims_warns_when_key_is_missing(monkeypatch, capsys):
+    from src import claim_extractor
+
+    monkeypatch.setattr(claim_extractor, "is_available", lambda: False)
+    claims = extract_claims(SAMPLE_ZH)
+    assert all(claim["method"] == "heuristic" for claim in claims)
+    err = capsys.readouterr().err
+    assert "未配置 OPENAI_API_KEY" in err
 

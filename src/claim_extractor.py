@@ -327,15 +327,18 @@ def extract_claims(
     claims: list[dict] = []
     degraded_reason = ""
 
-    if use_llm and is_available():
-        try:
-            claims = _extract_with_llm(stripped, prefix, language or "未指定", max_claims)
-        except LLMError as exc:
-            # 失败即降级，但不能把降级结果伪装成模型结论，也不能悄无声息。
-            degraded_reason = str(exc) or exc.__class__.__name__
+    if use_llm:
+        if not is_available():
+            degraded_reason = "未配置 OPENAI_API_KEY，无法调用抽取模型"
         else:
-            if not claims:
-                degraded_reason = "模型返回了 0 条主张"
+            try:
+                claims = _extract_with_llm(stripped, prefix, language or "未指定", max_claims)
+            except LLMError as exc:
+                # 失败即降级，但不能把降级结果伪装成模型结论，也不能悄无声息。
+                degraded_reason = str(exc) or exc.__class__.__name__
+            else:
+                if not claims:
+                    degraded_reason = "模型返回了 0 条主张"
 
     if not claims:
         if degraded_reason:
