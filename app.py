@@ -200,12 +200,12 @@ with st.sidebar:
 # 5. 页头
 # ============================================================
 
+st.title("Echoes｜跨语言信息保真度评估")
+st.caption("逐条对齐原文与译文的主张，量化信息在传播中的保留与流失。")
 st.markdown(
     """
     <div class="ec-hero">
-      <h1>Echoes｜跨语言信息保真度评估</h1>
-      <p>逐条对齐原文与译文的主张，量化信息在传播中的保留与流失。</p>
-      <div style="margin-top:12px">
+      <div style="margin-top:2px">
         <span class="ec-tag">单篇分析</span>
         <span class="ec-tag">CSV 批量</span>
         <span class="ec-tag">四维评分</span>
@@ -223,6 +223,9 @@ if not llm_ready:
         "不会输出自动评分。这是刻意设计的安全降级，不是程序出错。"
         "如需完整体验，请在仓库根目录配置 .env 后重启。"
     )
+
+use_llm = st.checkbox("使用模型分析", value=llm_ready)
+st.caption("关闭后单篇和批量都只做分句演示，不产生自动评分。")
 
 # ============================================================
 # 6. 结果展示区（单篇用）
@@ -339,8 +342,6 @@ with tab_single:
         source_language = st.selectbox("原文语言", LANGUAGE_OPTIONS, index=0)
     with col_right:
         target_language = st.selectbox("译文语言", LANGUAGE_OPTIONS, index=0)
-        use_llm = st.checkbox("使用模型分析", value=llm_ready)
-        st.caption("关闭后只做分句演示，不产生自动评分。")
 
     default_source = EXAMPLE_SOURCE if st.session_state.get("example_loaded") else ""
     default_target = EXAMPLE_TARGET if st.session_state.get("example_loaded") else ""
@@ -391,7 +392,7 @@ with tab_batch:
             if st.button("开始批量分析", type="primary"):
                 with st.spinner(f"正在分析 {len(rows)} 条样本…"):
                     try:
-                        results = analyze_rows(rows, use_llm=llm_ready)
+                        results = analyze_rows(rows, use_llm=use_llm)
                     except Exception as exc:
                         st.error(f"批量分析失败：{exc}")
                         results = []
