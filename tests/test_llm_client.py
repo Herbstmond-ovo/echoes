@@ -36,3 +36,22 @@ def test_complete_json_rejects_non_object_json(monkeypatch):
 
 def test_strip_code_fence_handles_fenced_json():
     assert llm_client._strip_code_fence('```json\n{"a": 1}\n```') == '{"a": 1}'
+
+class _FakeStatusError(Exception):
+    def __init__(self, status):
+        super().__init__(f"status {status}")
+        self.status_code = status
+
+
+def test_is_fatal_covers_request_level_errors():
+    """400/413 这类「请求本身有问题」的错误不该重试。"""
+    for status in (400, 401, 402, 403, 404, 413, 422):
+        assert llm_client._is_fatal(_FakeStatusError(status))
+
+
+def test_is_fatal_leaves_retryable_errors_alone():
+    """限流和 5xx 值得重试。"""
+    for status in (429, 500, 502, 503, 504):
+        assert not llm_client._is_fatal(_FakeStatusError(status))
+
+    assert not llm_client._is_fatal(RuntimeError("没有 status_code"))

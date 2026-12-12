@@ -96,9 +96,15 @@ def _parse_json_object(content: str) -> dict:
 
 
 def _is_fatal(exc: Exception) -> bool:
-    """认证、权限、额度、模型不存在这类错误重试没有意义，直接失败。"""
+    """请求本身有问题、原样重试也不会变的错误，直接失败。
+
+    401/402/403/404/422：认证、额度、权限、模型不存在、参数不合法；
+    400：请求格式错误（例如服务端不支持 response_format），重试还是同一个错误；
+    413：请求体过大（上下文超限），重试只会再失败一次。
+    这些都必须立刻抛出，不能白白重试两次、多等几秒。
+    """
     status = getattr(exc, "status_code", None)
-    return status in (401, 402, 403, 404, 422)
+    return status in (400, 401, 402, 403, 404, 413, 422)
 
 
 def _chat(
