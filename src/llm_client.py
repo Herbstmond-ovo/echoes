@@ -96,9 +96,15 @@ def _parse_json_object(content: str) -> dict:
 
 
 def _is_fatal(exc: Exception) -> bool:
-    """认证、权限、额度、模型不存在这类错误重试没有意义，直接失败。"""
+    """请求本身有问题、原样重试也不会变的错误，直接失败。
+
+    401/402/403/404/422：认证、额度、权限、模型不存在、参数不合法；
+    400：请求格式错误（例如服务端不支持 response_format），重试还是同一个错误；
+    413：请求体过大（上下文超限），重试只会再失败一次。
+    这些都必须立刻抛出，不能白白重试两次、多等几秒。
+    """
     status = getattr(exc, "status_code", None)
-    return status in (401, 402, 403, 404, 422)
+    return status in (400, 401, 402, 403, 404, 413, 422)
 
 
 def _chat(
@@ -154,23 +160,36 @@ def complete_json(
     temperature: float = 0.0,
     timeout: float = DEFAULT_TIMEOUT,
     max_retries: int = 2,
+    parse_retries: int = 1,
     model: Optional[str] = None,
 ) -> dict:
     """请求一段 JSON 并解析成 dict。
 
     失败时抛 LLMError / LLMNotConfigured，调用方必须显式处理，
     不能把"没拿到结果"当成"模型认为没有内容"。
+
+    parse_retries 只作用于"返回的不是合法 JSON"：模型偶尔会夹带解释文字，
+    再要一次通常就好了。网络层重试由 _chat 负责，这里不重复。
     """
-    content = _chat(
-        system,
-        user,
-        temperature=temperature,
-        timeout=timeout,
-        max_retries=max_retries,
-        model=model,
-        json_mode=True,
-    )
-    return _parse_json_object(content)
+    last_error: Optional[LLMError] = None
+    for attempt in range(parse_retries + 1):
+        content = _chat(
+            system,
+            user,
+            temperature=temperature,
+            timeout=timeout,
+            max_retries=max_retries,
+            model=model,
+            json_mode=True,
+        )
+        try:
+            return _parse_json_object(content)
+        except LLMError as exc:
+            last_error = exc
+            if attempt >= parse_retries:
+                raise
+
+    raise last_error  # pragma: no cover - 循环内必然 return 或 raise
 
 
 def complete_text(

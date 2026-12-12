@@ -20,6 +20,7 @@ method 字段只有两个值：
 from __future__ import annotations
 
 import re
+import sys
 from typing import Any, Optional
 
 from .llm_client import LLMError, complete_json, is_available
@@ -30,13 +31,42 @@ CHUNK_CHARS = 2000
 
 _SYSTEM_PROMPT = """你是跨语言信息分析系统的信息抽取模块。把用户给出的文本拆成若干条"原子主张"。
 
-规则：
-1. 一条主张只包含一个可独立判真假的陈述。一句话里有两个事实就拆成两条。
-2. 保留原文的限定条件（时间、范围、否定、条件、程度），不要改写、不要补充、不要推论。
-3. 不要跨句合并信息；不要把事实和评价塞进同一条。
-4. text 必须能在原文中找到依据，尽量沿用原文措辞。
-5. 同一条信息只能出现在一条主张里：如果某条主张只是另一条主张的组成部分（例如引述句里被引述的那句话），只保留信息更完整的那条，不要重复列出。
-6. 只输出 JSON，不要任何解释性文字。
+拆分标准：一条主张 = 一个谓词框架 + 它的论元。
+判断要不要拆，只看有没有「不同的谓词」，不看句子里有几个数字：
+- 有几个可以各自独立判真假的谓词，就拆成几条。
+- 数量、时间、地点、条件、程度都是某个谓词的论元或限定，跟着谓词走，不要单独拆出来。
+
+正例（该拆）：
+  "该研究于2024年发布，纳入120名参与者，随访时间为18个月。"
+  → 3 条：于2024年发布 / 纳入120名参与者 / 随访18个月（三个谓词）
+
+正例（该拆，英文）：
+  "The team published a paper in Nature reporting a new catalytic method that can lower the reaction temperature by about 50 degrees Celsius."
+  → 3 条：published a paper / reports a new method / the method can lower the temperature by 50°C（三个谓词）
+
+反例（不要拆）：
+  "公司宣布裁员300人，占员工总数的8%。"
+  → 2 条：「公司宣布裁员300人」+「裁员占员工总数的8%」
+  不要拆成「公司宣布裁员」「裁员300人」「占8%」：前两条属于同一个谓词框架，
+  拆开会产生包含关系，下游会把同一条信息重复计分。
+
+来源与元信息：
+- 引述链的每一层来源单独成条。例：「据《科学》杂志报道，某实验室主任表示，该材料在低温下仍保持导电性。」
+  → 2 条：「据《科学》杂志报道」+「某实验室主任表示，该材料在低温下仍保持导电性」。
+  被引述的内容并入离它最近的那层来源，不要再单列。
+- 引述链分层只适用于「具名来源 + 报道/表示/称」这类结构。「数据显示」「研究表明」这类
+  证据性引导要和它引导的结论合成一条，不单独成条。
+- 清单的引导句（如「新规包括三项内容」）不单独成条，只保留后面的具体条目。
+- 作者单位、发表载体、资助来源是彼此独立的陈述，不要并进主句。例：
+  "The paper was published in Nature by authors from Tsinghua University, with funding from NSFC."
+  → 3 条：published in Nature / authors from Tsinghua University / funding from NSFC
+
+其他规则：
+1. 保留原文的限定条件（时间、范围、否定、条件、程度），不要改写、不要补充、不要推论。
+2. 不要跨句合并信息；不要把事实和评价塞进同一条。
+3. text 必须能在原文中找到依据，尽量沿用原文措辞。
+4. 同一条信息只能出现在一条主张里：如果某条主张只是另一条主张的组成部分（例如引述句里被引述的那句话），只保留信息更完整的那条，不要重复列出。
+5. 只输出 JSON，不要任何解释性文字。
 
 kind 取值（只能是以下五个之一）：
 - fact：事实陈述（人物、机构、时间、地点、事件）
@@ -243,21 +273,32 @@ def extract_claims(
     use_llm    False 时强制走启发式，供测试和离线演示使用
 
     返回 list[dict]，字段见模块说明。模型不可用时返回 method="heuristic" 的结果，
-    调用方可以用它区分"模型判断"和"规则切分"。
+    并向 stderr 打印一行警告——调用方可以用 method 字段区分"模型判断"和"规则切分"，
+    也可以用警告判断这一步是否悄悄降级过。
     """
     stripped = (text or "").strip()
     if not stripped:
         return []
 
     claims: list[dict] = []
+    degraded_reason = ""
+
     if use_llm and is_available():
         try:
             claims = _extract_with_llm(stripped, prefix, language or "未指定", max_claims)
-        except LLMError:
-            # 失败即降级，但不能把降级结果伪装成模型结论
-            claims = []
+        except LLMError as exc:
+            # 失败即降级，但不能把降级结果伪装成模型结论，也不能悄无声息。
+            degraded_reason = str(exc) or exc.__class__.__name__
+        else:
+            if not claims:
+                degraded_reason = "模型返回了 0 条主张"
 
     if not claims:
+        if degraded_reason:
+            print(
+                "[warn] 模型抽取未生效，已降级为分句（method=heuristic）：" + degraded_reason,
+                file=sys.stderr,
+            )
         claims = heuristic_claims(stripped, prefix, max_claims)
 
     # 模型可能把同一条信息拆成"引述句 + 被引述内容"两条，这里去掉被包含的那条
