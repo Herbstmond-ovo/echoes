@@ -256,6 +256,15 @@ def _render_result(result: dict) -> None:
             st.error(f"**本次结果整篇退回人工复核**：{reasons}")
         else:
             st.success("本次分析完成了自动对齐与评分。")
+        if result.get("unstable"):
+            stability = result.get("stability") or {}
+            st.warning(
+                "多轮对齐结果不一致"
+                f"（运行 {stability.get('attempted') or stability.get('runs') or '多'} 轮，"
+                f"状态变化 {stability.get('status_changes', '?')} 处，"
+                f"分数变化 {stability.get('score_changes', '?')} 处）；"
+                "以下分数为聚合值，建议逐条复核。"
+            )
         method = result.get("alignment_method") or "未记录"
         weight = evaluation.get("evaluated_weight") or 0
         st.caption(f"对齐方式：{method}｜评估权重覆盖：{weight * 100:.0f}%")
@@ -463,7 +472,11 @@ with tab_batch:
                                 "样本": item.get("sample_id"),
                                 "综合分": _score_text(item.get("evaluation", {}).get("overall_score")),
                                 "降级": "是" if item.get("degraded") else "否",
-                                "原因": "；".join(item.get("degraded_reasons") or []),
+                                "不稳定": "是" if item.get("unstable") else "否",
+                                "原因": "；".join(
+                                    list(item.get("degraded_reasons") or [])
+                                    + (["多轮对齐结果不一致"] if item.get("unstable") else [])
+                                ),
                             }
                             for item in results
                         ],
