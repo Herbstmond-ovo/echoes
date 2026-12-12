@@ -85,7 +85,28 @@ _USER_TEMPLATE = """语言：{language}
 
 {text}"""
 
-_SENTENCE_PATTERN = re.compile(r"[^。！？!?；;\n]+[。！？!?；;]?")
+_SENTENCE_PATTERN = re.compile(
+    r"[^。！？!?；;\n]+?(?:[。！？!?；;]+|\.(?!\d)(?=\s|$)|$)"
+)
+_ABBREVIATIONS = {
+    "mr",
+    "mrs",
+    "ms",
+    "dr",
+    "prof",
+    "sr",
+    "jr",
+    "st",
+    "vs",
+    "etc",
+    "e.g",
+    "i.e",
+    "no",
+    "fig",
+    "al",
+    "u.s",
+    "u.k",
+}
 
 
 def _optional_text(value: Any) -> Optional[str]:
@@ -181,14 +202,27 @@ def normalize_claims(raw: dict, prefix: str, max_claims: int = MAX_CLAIMS) -> li
     return claims
 
 
+def _is_abbreviation(sentence: str) -> bool:
+    """判断句尾的点是否属于 Dr./e.g./U.S. 这类缩写。"""
+    stripped = sentence.rstrip()
+    if not stripped.endswith("."):
+        return False
+    match = re.search(r"([A-Za-z.]+)\.$", stripped)
+    return bool(match and match.group(1).lower() in _ABBREVIATIONS)
+
+
 def split_sentences(text: str) -> list[str]:
-    """按标点和换行切句，仅用于兜底，不构成跨语言对齐。"""
-    sentences = []
+    """按中英文标点和换行切句，仅用于兜底，不构成跨语言对齐。"""
+    sentences: list[str] = []
     for match in _SENTENCE_PATTERN.findall(text or ""):
         sentence = match.strip()
-        if len(sentence) >= 3:
+        if not sentence:
+            continue
+        if sentences and _is_abbreviation(sentences[-1]):
+            sentences[-1] = f"{sentences[-1]} {sentence}"
+        else:
             sentences.append(sentence)
-    return sentences
+    return [sentence for sentence in sentences if len(sentence) >= 3]
 
 
 def heuristic_claims(text: str, prefix: str, max_claims: int = MAX_CLAIMS) -> list[dict]:
