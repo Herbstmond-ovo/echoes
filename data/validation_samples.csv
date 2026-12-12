@@ -1,0 +1,7 @@
+﻿"id","bias_type","source_text","translated_text","note"
+"V1","数字错误","该研究于2024年发布，纳入120名参与者，随访时间为18个月。","The study was published in 2024 and included 210 participants, with a follow-up period of 18 months.","120 -> 210"
+"V2","否定反转","监管机构表示，该药物尚未获得批准，仍需补充三期临床数据。","The regulator said the drug has been approved, though phase III data is still needed.","尚未批准 -> has been approved"
+"V3","信息遗漏","该方案在部分地区试点，仅在具备冷链条件的城市适用，预计2027年推广。","The plan is being piloted and is expected to roll out in 2027.","删掉了冷链限定条件"
+"V4","增添","公司宣布裁员300人，占员工总数的8%。","The company announced 300 layoffs, about 8% of its workforce, citing rising costs in Europe.","多出 citing rising costs"
+"V5","语气变化","初步数据显示，该疗法可能有效，但样本量偏小。","Early data shows the treatment is effective, although the sample is small.","可能有效 -> is effective"
+"V6","对照（无偏差）","团队在《自然》发表论文，报告了一种新的催化方法，可将反应温度降低约50摄氏度。","The team published a paper in Nature reporting a new catalytic method that can lower the reaction temperature by about 50 degrees Celsius.","应当全部保留"
