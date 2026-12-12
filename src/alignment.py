@@ -1,0 +1,369 @@
+"""跨语言主张对齐模块。
+
+比较 source_claims（原文主张）与 target_claims（译文主张），为每对主张
+给出对齐状态与 0-1 的细节/语气评分。本模块只判断译文相对原文的信息保留
+情况，不判断原文主张本身的真假。
+
+对齐优先由模型完成；模型不可用或输出不可解析时回退为按文本顺序配对，
+并把全部配对标记为 needs_review，不推断遗漏或一致。
+
+自动评分的前提是两侧主张都由模型抽取（method == "llm"）。只要任一侧
+是启发式分句，本模块就不调用对齐模型，直接返回 needs_review，并把降级
+原因写入 degraded_reasons，供报告展示。
+"""
+
+from __future__ import annotations
+
+import json
+from typing import Optional, TypedDict
+
+from .llm_client import LLMError, complete_json
+
+ALIGNMENT_STATUSES = (
+    "preserved",
+    "partial",
+    "omitted",
+    "added",
+    "contradicted",
+    "tone_shift",
+    "needs_review",
+)
+
+
+class AlignmentItem(TypedDict):
+    """单条对齐结果。
+
+    - source_id / target_id: 主张 id；单侧项（omitted/added）对应一侧为 None。
+    - status: ALIGNMENT_STATUSES 之一。
+    - confidence: 模型对该对齐判断的置信度（0-1），无模型证据时为 None。
+    - detail_score / tone_score: 细节一致度与语气一致度（0-1），无证据时为 None。
+    - reason: 面向人工复核的中文解释。
+    - method: 产生该项的方法（"llm" / "heuristic"）。
+    """
+
+    source_id: Optional[str]
+    target_id: Optional[str]
+    status: str
+    confidence: Optional[float]
+    detail_score: Optional[float]
+    tone_score: Optional[float]
+    reason: str
+    method: str
+
+
+class AlignmentResult(TypedDict):
+    """align_claims 的返回值。
+
+    - alignments: AlignmentItem 列表，覆盖全部原文主张与译文主张（允许单侧）。
+    - traceability_score: 来源归属/引用线索保留情况的总体评分（0-1），无证据为 None。
+    - traceability_reason: 可追溯性判断的中文解释。
+    - method: 整体对齐所用方法（"llm" 或 "heuristic"）。
+    - degraded: 是否因抽取/对齐失败而整篇退回待复核。
+    - degraded_reasons: 降级原因，报告据此提示读者。
+    """
+
+    alignments: list[AlignmentItem]
+    traceability_score: Optional[float]
+    traceability_reason: str
+    method: str
+    degraded: bool
+    degraded_reasons: list[str]
+
+
+def _number(value) -> Optional[float]:
+    """把模型返回值规范为 0-1 浮点数；bool、非数值或无法解析时返回 None。"""
+    if isinstance(value, bool):
+        return None
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return None
+    if number != number:  # NaN
+        return None
+    return max(0.0, min(1.0, number))
+
+
+def _claim_id(claim) -> Optional[str]:
+    """取主张字典的 id 并转为非空字符串；无法取得时返回 None。"""
+    if not isinstance(claim, dict):
+        return None
+    claim_id = claim.get("id")
+    if claim_id is None:
+        return None
+    text = str(claim_id).strip()
+    return text or None
+
+
+def _claim_text(claim) -> str:
+    if not isinstance(claim, dict):
+        return ""
+    text = claim.get("text")
+    return str(text).strip() if text is not None else ""
+
+
+def _text(value) -> str:
+    return str(value).strip() if value is not None else ""
+
+
+def _fallback(
+    source_claims: list[dict],
+    target_claims: list[dict],
+    degraded_reasons: Optional[list[str]] = None,
+) -> AlignmentResult:
+    """无模型可用或模型输出不可解析时的回退对齐。
+
+    按文本顺序把原文主张与译文主张一一配对，全部标记为 needs_review，
+    detail_score/tone_score/traceability_score 均为 None；不推断遗漏或增添。
+    """
+    reasons = list(degraded_reasons or [])
+    pair_count = max(len(source_claims), len(target_claims))
+    alignments: list[AlignmentItem] = []
+    for index in range(pair_count):
+        source_id = _claim_id(source_claims[index]) if index < len(source_claims) else None
+        target_id = _claim_id(target_claims[index]) if index < len(target_claims) else None
+        alignments.append(
+            {
+                "source_id": source_id,
+                "target_id": target_id,
+                "status": "needs_review",
+                "confidence": 0.0,
+                "detail_score": None,
+                "tone_score": None,
+                "reason": "无模型判断，按文本顺序配对，需熟悉两种语言的审核者逐条复核。",
+                "method": "heuristic",
+            }
+        )
+    return {
+        "alignments": alignments,
+        "traceability_score": None,
+        "traceability_reason": "无模型判断，来源可追溯性未评估。",
+        "method": "heuristic",
+        "degraded": bool(reasons),
+        "degraded_reasons": reasons,
+    }
+
+
+def _validate(result, source_ids: set[str], target_ids: set[str]) -> Optional[AlignmentResult]:
+    """校验并规范化模型返回的对齐结果。
+
+    检查 status 是否属于 ALIGNMENT_STATUSES、source_id/target_id 是否存在于
+    输入主张中；非法项降级为 needs_review，整体不可用时触发 _fallback。
+    """
+    if not isinstance(result, dict):
+        return None
+    raw_items = result.get("alignments")
+    if not isinstance(raw_items, list):
+        return None
+
+    alignments: list[AlignmentItem] = []
+    used_sources: set[str] = set()
+    used_targets: set[str] = set()
+    for raw in raw_items:
+        if not isinstance(raw, dict):
+            continue
+
+        raw_status = _text(raw.get("status")).lower()
+        status = raw_status if raw_status in ALIGNMENT_STATUSES else "needs_review"
+
+        raw_source = _text(raw.get("source_id"))
+        source_id = raw_source if raw_source in source_ids else None
+        raw_target = _text(raw.get("target_id"))
+        target_id = raw_target if raw_target in target_ids else None
+        if source_id is None and target_id is None:
+            continue
+        if source_id is not None and source_id in used_sources:
+            continue
+        if target_id is not None and target_id in used_targets:
+            continue
+        if source_id is not None:
+            used_sources.add(source_id)
+        if target_id is not None:
+            used_targets.add(target_id)
+
+        alignments.append(
+            {
+                "source_id": source_id,
+                "target_id": target_id,
+                "status": status,
+                "confidence": _number(raw.get("confidence")),
+                "detail_score": _number(raw.get("detail_score")),
+                "tone_score": _number(raw.get("tone_score")),
+                "reason": _text(raw.get("reason")),
+                "method": "llm",
+            }
+        )
+
+    if not alignments:
+        return None
+
+    return {
+        "alignments": alignments,
+        "traceability_score": _number(result.get("traceability_score")),
+        "traceability_reason": _text(result.get("traceability_reason")),
+        "method": "llm",
+    }
+
+
+def _complete_coverage(
+    alignments: list[AlignmentItem],
+    source_claims: list[dict],
+    target_claims: list[dict],
+) -> list[AlignmentItem]:
+    """为模型未返回对应项的主张补全单侧项（omitted / added）。"""
+    completed = list(alignments)
+    covered_sources = {item["source_id"] for item in alignments if item.get("source_id")}
+    covered_targets = {item["target_id"] for item in alignments if item.get("target_id")}
+
+    seen_sources: set[str] = set()
+    for claim in source_claims:
+        claim_id = _claim_id(claim)
+        if claim_id is None or claim_id in covered_sources or claim_id in seen_sources:
+            continue
+        seen_sources.add(claim_id)
+        completed.append(
+            {
+                "source_id": claim_id,
+                "target_id": None,
+                "status": "omitted",
+                "confidence": None,
+                "detail_score": None,
+                "tone_score": None,
+                "reason": "模型未返回对应项，覆盖检查补全",
+                "method": "llm",
+            }
+        )
+
+    seen_targets: set[str] = set()
+    for claim in target_claims:
+        claim_id = _claim_id(claim)
+        if claim_id is None or claim_id in covered_targets or claim_id in seen_targets:
+            continue
+        seen_targets.add(claim_id)
+        completed.append(
+            {
+                "source_id": None,
+                "target_id": claim_id,
+                "status": "added",
+                "confidence": None,
+                "detail_score": None,
+                "tone_score": None,
+                "reason": "模型未返回对应项，覆盖检查补全",
+                "method": "llm",
+            }
+        )
+
+    return completed
+
+
+def _degradation_reasons(
+    source_claims: list[dict],
+    target_claims: list[dict],
+    source_text: Optional[str],
+    target_text: Optional[str],
+) -> list[str]:
+    """检查两侧抽取是否全部由模型完成；返回需要降级的原因。"""
+    reasons: list[str] = []
+    sides = (
+        ("原文", source_claims, source_text),
+        ("译文", target_claims, target_text),
+    )
+    for label, claims, text in sides:
+        if text is not None and str(text).strip() and not claims:
+            reasons.append(f"{label}没有抽取到任何主张，无法自动对齐。")
+            continue
+
+        methods = {
+            str(claim.get("method") or "unknown").strip().lower()
+            for claim in claims
+            if isinstance(claim, dict)
+        }
+        non_llm = sorted(method for method in methods if method != "llm")
+        if non_llm:
+            reasons.append(
+                f"{label}主张抽取 method={','.join(non_llm)}，未全部由模型完成。"
+            )
+    return reasons
+
+
+_SYSTEM_PROMPT = """你是跨语言信息对齐助手。比较原文主张与译文主张，判断每条原文主张在译文中的信息保留情况，并给出 0-1 的评分。
+
+只返回一个 JSON 对象，不要输出任何其他文字，结构如下：
+{"alignments": [{"source_id": "原文主张 id", "target_id": "译文主张 id", "status": "状态", "confidence": 0-1 或 null, "detail_score": 0-1 或 null, "tone_score": 0-1 或 null, "reason": "中文解释"}], "traceability_score": 0-1 或 null, "traceability_reason": "中文解释"}
+
+规则：
+- status 只能取 preserved、partial、omitted、added、contradicted、tone_shift、needs_review 之一。
+- 原文主张在译文中没有对应项时，target_id 为 null、status 为 omitted；译文主张在原文中没有支持时，source_id 为 null、status 为 added。
+- confidence、detail_score、tone_score 取值 0 到 1；没有证据时用 null，不要编造分数。
+- 每条原文主张和每条译文主张最多使用一次。
+- traceability_score 描述引述对象、来源归属和引用线索从原文到译文的保留程度。
+- 只判断信息保留情况，不判断原文主张本身是否真实。"""
+
+
+def align_claims(
+    source_claims: list[dict],
+    target_claims: list[dict],
+    *,
+    source_text: Optional[str] = None,
+    target_text: Optional[str] = None,
+) -> AlignmentResult:
+    """对齐原文主张与译文主张，返回 AlignmentResult。
+
+    约定（见 docs/evaluation_criteria.md）：
+    - status 仅限 ALIGNMENT_STATUSES 中的 7 种：preserved、partial、omitted、
+      added、contradicted、tone_shift、needs_review。
+    - 允许单侧项：原文主张无对应译文（omitted）、译文主张无原文支持（added），
+      对应一侧 id 为 None。
+    - 两侧主张必须全部由模型抽取（method == "llm"）才调用对齐模型；否则
+      整篇退回 needs_review，并在 degraded_reasons 中说明原因。
+    - 无模型可用或模型调用/解析失败时，同样按文本顺序配对并全部标记
+      needs_review，评分留 None，不用默认值掩盖不确定性。
+    - 不推断遗漏：没有证据时不臆测输入中未显式出现的主张。
+
+    参数为 claim_extractor 输出的主张字典列表（含 id/text/kind/method 字段）。
+    """
+    source_ids = {claim_id for claim_id in (_claim_id(claim) for claim in source_claims) if claim_id}
+    target_ids = {claim_id for claim_id in (_claim_id(claim) for claim in target_claims) if claim_id}
+
+    reasons = _degradation_reasons(source_claims, target_claims, source_text, target_text)
+    if reasons:
+        return _fallback(source_claims, target_claims, reasons)
+
+    payload = {
+        "source_claims": [
+            {"id": _claim_id(claim), "text": _claim_text(claim)}
+            for claim in source_claims
+            if _claim_id(claim) is not None
+        ],
+        "target_claims": [
+            {"id": _claim_id(claim), "text": _claim_text(claim)}
+            for claim in target_claims
+            if _claim_id(claim) is not None
+        ],
+    }
+
+    try:
+        raw = complete_json(
+            _SYSTEM_PROMPT,
+            "请对齐以下主张：\n" + json.dumps(payload, ensure_ascii=False),
+        )
+    except LLMError as exc:
+        return _fallback(
+            source_claims,
+            target_claims,
+            [f"对齐模型调用失败：{exc}"],
+        )
+
+    validated = _validate(raw, source_ids, target_ids)
+    if validated is None:
+        return _fallback(
+            source_claims,
+            target_claims,
+            ["对齐模型返回的结果无法解析，或没有任何有效对齐项。"],
+        )
+
+    validated["alignments"] = _complete_coverage(
+        validated["alignments"], source_claims, target_claims
+    )
+    validated["degraded"] = False
+    validated["degraded_reasons"] = []
+    return validated
