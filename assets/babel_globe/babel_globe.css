@@ -1,0 +1,73 @@
+#babel-land {
+    font-family: var(--ec-font, "Helvetica Neue", Helvetica, Arial, sans-serif);
+    color: #e9e6e0;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 24px;
+  }
+
+  #babel-land .bl-stage {
+    position: relative;
+    width: 100%;
+    max-width: 860px;
+    margin: 0 auto;
+  }
+
+  #babel-land #bl-canvas {
+    display: block;
+    width: 100%;
+    height: clamp(380px, calc(100vh - 260px), 820px);
+    cursor: grab;
+    touch-action: none;
+    opacity: 0;
+    animation: bl-fade 1.4s cubic-bezier(.22, .61, .36, 1) .1s both;
+  }
+
+  #babel-land #bl-canvas:active {
+    cursor: grabbing;
+  }
+
+  #babel-land .bl-title {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 12px;
+    opacity: 0;
+    animation: bl-rise 1.1s cubic-bezier(.22, .61, .36, 1) 1.5s both;
+  }
+
+  #babel-land .bl-en {
+    font-family: var(--ec-mono, ui-monospace, Menlo, Consolas, monospace);
+    font-size: 11px;
+    letter-spacing: .46em;
+    text-indent: .46em;
+    color: #8b8f95;
+  }
+
+  #babel-land .bl-zh {
+    font-family: var(--ec-serif, "Source Serif 4", Georgia, "Songti SC", serif);
+    font-size: 40px;
+    font-weight: 600;
+    letter-spacing: .22em;
+    text-indent: .22em;
+    color: #faf7ef;
+  }
+
+  @keyframes bl-fade {
+    from { opacity: 0; }
+    to { opacity: 1; }
+  }
+
+  @keyframes bl-rise {
+    from { opacity: 0; transform: translateY(14px); }
+    to { opacity: 1; transform: none; }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    #babel-land #bl-canvas,
+    #babel-land .bl-title {
+      animation: none;
+      opacity: 1;
+    }
+  }
