@@ -77,6 +77,7 @@ def generate_report(
     alignment_method: Optional[str] = None,
     unstable: bool = False,
     stability: Optional[dict] = None,
+    traceability_reason: str = "",
 ) -> str:
     """生成 Markdown 评估报告，返回完整报告文本。
 
@@ -135,6 +136,9 @@ def generate_report(
         )
     if not dimensions:
         lines.append("| — | — | 未评估 |")
+    if _text(traceability_reason):
+        lines.append("")
+        lines.append(f"- 来源可追溯性依据：{_text(traceability_reason)}")
     lines.append("")
 
     lines.extend(
