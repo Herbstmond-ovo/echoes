@@ -24,11 +24,17 @@
 from __future__ import annotations
 
 import json
-import os
 import re
 from typing import Optional, TypedDict
 
-from .llm_client import LLMError, complete_json, configured_temperature
+from .llm_client import (
+    DEFAULT_ALIGNMENT_RUNS,
+    LLMError,
+    MAX_ALIGNMENT_RUNS,
+    complete_json,
+    configured_alignment_runs,
+    configured_temperature,
+)
 
 ALIGNMENT_STATUSES = (
     "preserved",
@@ -40,8 +46,6 @@ ALIGNMENT_STATUSES = (
     "needs_review",
 )
 
-DEFAULT_ALIGNMENT_RUNS = 2
-MAX_ALIGNMENT_RUNS = 5
 COVERAGE_METHOD = "coverage"
 
 # status 与配对必须一致：这些状态要求两侧都有 id。
@@ -173,6 +177,7 @@ def _stability(
     unstable: bool = False,
     status_changes: int = 0,
     score_changes: int = 0,
+    run_records: Optional[list[dict[str, object]]] = None,
 ) -> dict[str, object]:
     return {
         "runs": runs,
@@ -180,17 +185,14 @@ def _stability(
         "unstable": unstable,
         "status_changes": status_changes,
         "score_changes": score_changes,
+        "run_records": list(run_records or []),
     }
 
 
 def _resolve_runs(runs: Optional[int]) -> int:
-    """解析对齐轮数；默认 2，可通过 ALIGNMENT_RUNS 覆盖。"""
+    """解析对齐轮数；默认 2，可通过运行配置或 ALIGNMENT_RUNS 覆盖。"""
     if runs is None:
-        raw = os.getenv("ALIGNMENT_RUNS")
-        try:
-            runs = int(raw) if raw not in (None, "") else DEFAULT_ALIGNMENT_RUNS
-        except (TypeError, ValueError):
-            runs = DEFAULT_ALIGNMENT_RUNS
+        return configured_alignment_runs()
     try:
         value = int(runs)
     except (TypeError, ValueError):
@@ -447,7 +449,12 @@ def _majority_median(values: list[Optional[float]], required: int) -> Optional[f
     return _median(present)
 
 
-def _merge_runs(results: list[dict], attempted: int) -> AlignmentResult:
+def _merge_runs(
+    results: list[dict],
+    attempted: int,
+    *,
+    run_records: Optional[list[dict[str, object]]] = None,
+) -> AlignmentResult:
     """合并多轮对齐：多数状态 + 中位数分数，并标记不一致。"""
     per_key: dict[tuple[Optional[str], Optional[str]], list[tuple[dict, dict]]] = {}
     for result in results:
@@ -544,6 +551,7 @@ def _merge_runs(results: list[dict], attempted: int) -> AlignmentResult:
             unstable=unstable,
             status_changes=status_changes,
             score_changes=score_changes,
+            run_records=run_records,
         ),
     }
 
@@ -650,6 +658,7 @@ def align_claims(
     requested_runs = _resolve_runs(runs)
     successes: list[dict] = []
     run_errors: list[str] = []
+    run_records: list[dict[str, object]] = []
 
     for run_index in range(1, requested_runs + 1):
         try:
@@ -659,12 +668,16 @@ def align_claims(
                 temperature=configured_temperature(),
             )
         except LLMError as exc:
-            run_errors.append(f"第 {run_index} 轮对齐模型调用失败：{exc}")
+            err_msg = f"第 {run_index} 轮对齐模型调用失败：{exc}"
+            run_errors.append(err_msg)
+            run_records.append({"run": run_index, "ok": False, "error": err_msg})
             continue
 
         validated = _validate(raw, source_ids, target_ids)
         if validated is None:
-            run_errors.append(f"第 {run_index} 轮对齐模型返回的结果无法解析，或没有任何有效对齐项。")
+            err_msg = f"第 {run_index} 轮对齐模型返回的结果无法解析，或没有任何有效对齐项。"
+            run_errors.append(err_msg)
+            run_records.append({"run": run_index, "ok": False, "error": err_msg})
             continue
 
         completed, coverage_issues = _complete_coverage(
@@ -676,6 +689,17 @@ def align_claims(
         validated["degraded_reasons"] = issues
         validated.pop("issues", None)
         successes.append(validated)
+        run_records.append(
+            {
+                "run": run_index,
+                "ok": True,
+                "degraded": validated["degraded"],
+                "degraded_reasons": list(issues),
+                "traceability_score": validated["traceability_score"],
+                "traceability_reason": validated["traceability_reason"],
+                "alignments": [dict(item) for item in completed],
+            }
+        )
 
     if not successes:
         return _fallback(
@@ -686,10 +710,11 @@ def align_claims(
                 runs=0,
                 attempted=requested_runs,
                 unstable=bool(run_errors),
+                run_records=run_records,
             ),
         )
 
-    merged = _merge_runs(successes, requested_runs)
+    merged = _merge_runs(successes, requested_runs, run_records=run_records)
     if run_errors:
         merged["degraded"] = True
         merged["unstable"] = True
