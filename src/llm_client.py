@@ -17,21 +17,37 @@ OPENAI_TEMPERATURE 可选，默认 0，范围 0-2；端点拒绝时会自动降�
 
 from __future__ import annotations
 
+from contextlib import contextmanager
+from contextvars import ContextVar
 import json
 import logging
 import os
+from pathlib import Path
 import time
-from typing import Any, Optional
+from typing import Any, Iterator, Optional
 
 DEFAULT_MODEL = "gpt-4o-mini"
 DEFAULT_TIMEOUT = 60.0
 DEFAULT_MAX_TOKENS = 4096
 DEFAULT_TEMPERATURE = 0.0
 MAX_TEMPERATURE = 2.0
+DEFAULT_ALIGNMENT_RUNS = 2
+MAX_ALIGNMENT_RUNS = 5
 
 logger = logging.getLogger(__name__)
 
 _PLACEHOLDER_KEYS = {"", "your_openai_api_key", "sk-xxx"}
+_ENV_KEY_WHITELIST = (
+    "OPENAI_API_KEY",
+    "OPENAI_BASE_URL",
+    "OPENAI_MODEL",
+    "OPENAI_MAX_TOKENS",
+    "OPENAI_TEMPERATURE",
+    "ALIGNMENT_RUNS",
+)
+_RUNTIME_CONFIG: ContextVar[Optional[dict[str, Any]]] = ContextVar(
+    "echoes_runtime_config", default=None
+)
 
 
 class LLMError(RuntimeError):
@@ -51,19 +67,60 @@ def _load_env() -> None:
     load_dotenv(override=False)
 
 
+def _override() -> dict[str, Any]:
+    return _RUNTIME_CONFIG.get() or {}
+
+
+@contextmanager
+def runtime_config(overrides: Optional[dict[str, Any]]) -> Iterator[None]:
+    """在当前执行上下文中临时覆盖模型与对齐配置，不影响全局环境变量。"""
+    if not overrides:
+        yield
+        return
+    merged = dict(_override())
+    for key, value in overrides.items():
+        if value is not None:
+            merged[key] = value
+        elif key in merged:
+            merged.pop(key)
+    token = _RUNTIME_CONFIG.set(merged)
+    try:
+        yield
+    finally:
+        _RUNTIME_CONFIG.reset(token)
+
+
 def _settings() -> tuple[str, str, Optional[str]]:
     _load_env()
-    api_key = (os.getenv("OPENAI_API_KEY") or "").strip()
-    model = (os.getenv("OPENAI_MODEL") or "").strip() or DEFAULT_MODEL
-    base_url = (os.getenv("OPENAI_BASE_URL") or "").strip() or None
+    override = _override()
+    if override.get("api_key") is not None:
+        api_key = str(override["api_key"]).strip()
+    else:
+        api_key = (os.getenv("OPENAI_API_KEY") or "").strip()
+
+    if override.get("model") is not None and str(override["model"]).strip():
+        model = str(override["model"]).strip()
+    else:
+        model = (os.getenv("OPENAI_MODEL") or "").strip() or DEFAULT_MODEL
+
+    if override.get("base_url") is not None:
+        base_url = str(override["base_url"]).strip() or None
+    else:
+        base_url = (os.getenv("OPENAI_BASE_URL") or "").strip() or None
     return api_key, model, base_url
 
 
 def _max_tokens() -> int:
-    raw = (os.getenv("OPENAI_MAX_TOKENS") or "").strip()
+    _load_env()
+    override = _override()
+    raw: Any = (
+        override["max_tokens"]
+        if override.get("max_tokens") is not None
+        else (os.getenv("OPENAI_MAX_TOKENS") or "").strip()
+    )
     try:
-        value = int(raw) if raw else DEFAULT_MAX_TOKENS
-    except ValueError:
+        value = int(raw) if raw not in (None, "") else DEFAULT_MAX_TOKENS
+    except (TypeError, ValueError):
         return DEFAULT_MAX_TOKENS
     return value if value > 0 else DEFAULT_MAX_TOKENS
 
@@ -71,16 +128,67 @@ def _max_tokens() -> int:
 def configured_temperature() -> float:
     """读取并规范化模型 temperature；默认 0，允许配置到 2。"""
     _load_env()
-    raw = (os.getenv("OPENAI_TEMPERATURE") or "").strip()
-    if not raw:
+    override = _override()
+    raw: Any = (
+        override["temperature"]
+        if override.get("temperature") is not None
+        else (os.getenv("OPENAI_TEMPERATURE") or "").strip()
+    )
+    if raw in (None, ""):
         return DEFAULT_TEMPERATURE
     try:
         value = float(raw)
-    except ValueError:
+    except (TypeError, ValueError):
         return DEFAULT_TEMPERATURE
     if value != value:  # NaN
         return DEFAULT_TEMPERATURE
     return max(0.0, min(MAX_TEMPERATURE, value))
+
+
+def configured_alignment_runs() -> int:
+    """读取并规范化多轮对齐次数；默认 2，范围 1-5。"""
+    _load_env()
+    override = _override()
+    raw: Any = (
+        override["alignment_runs"]
+        if override.get("alignment_runs") is not None
+        else (os.getenv("ALIGNMENT_RUNS") or "").strip()
+    )
+    if raw in (None, ""):
+        return DEFAULT_ALIGNMENT_RUNS
+    try:
+        value = int(raw)
+    except (TypeError, ValueError):
+        return DEFAULT_ALIGNMENT_RUNS
+    return max(1, min(MAX_ALIGNMENT_RUNS, value))
+
+
+def mask_api_key(api_key: str) -> str:
+    """将密钥脱敏，仅用于界面展示配置状态，绝不回传完整密钥。"""
+    key = (api_key or "").strip()
+    if not key or key in _PLACEHOLDER_KEYS:
+        return ""
+    if len(key) >= 10:
+        return f"{key[:4]}•••{key[-4:]}"
+    return "已配置（" + "•" * min(len(key), 6) + "）"
+
+
+def public_settings() -> dict[str, Any]:
+    """返回脱敏后的当前生效配置，供前端配置窗口与溯源元信息展示。"""
+    api_key, model, base_url = _settings()
+    override = _override()
+    has_key = api_key not in _PLACEHOLDER_KEYS
+    overridden = [k for k, v in override.items() if v is not None]
+    return {
+        "has_api_key": has_key,
+        "api_key_masked": mask_api_key(api_key) if has_key else "",
+        "model": model,
+        "base_url": base_url or "",
+        "max_tokens": _max_tokens(),
+        "temperature": configured_temperature(),
+        "alignment_runs": configured_alignment_runs(),
+        "overridden_fields": overridden,
+    }
 
 
 def is_available() -> bool:
@@ -152,12 +260,16 @@ def _chat(
     max_retries: int,
     model: Optional[str],
     json_mode: bool,
+    max_tokens: Optional[int] = None,
 ) -> str:
     api_key, default_model, base_url = _settings()
     if not api_key or api_key in _PLACEHOLDER_KEYS:
         raise LLMNotConfigured("未配置 OPENAI_API_KEY，无法调用模型")
 
     client = _build_client(api_key, base_url, timeout)
+    effective_max_tokens = (
+        max_tokens if isinstance(max_tokens, int) and max_tokens > 0 else _max_tokens()
+    )
     request: dict[str, Any] = {
         "model": model or default_model,
         "messages": [
@@ -166,7 +278,7 @@ def _chat(
         ],
         "temperature": temperature,
         # 兼容多种兼容端点：部分服务只认 max_tokens，不认 max_completion_tokens
-        "max_tokens": _max_tokens(),
+        "max_tokens": effective_max_tokens,
     }
     if json_mode:
         request["response_format"] = {"type": "json_object"}
@@ -287,3 +399,101 @@ def complete_text(
         model=model,
         json_mode=False,
     )
+
+
+def test_connection(
+    overrides: Optional[dict[str, Any]] = None,
+    *,
+    timeout: float = 15.0,
+) -> dict[str, Any]:
+    """用当前或待保存配置做一次轻量连通性探测，返回脱敏后的结果。"""
+    with runtime_config(overrides):
+        api_key, model, base_url = _settings()
+        target_desc = base_url or "默认 OpenAI 接口"
+        if not api_key or api_key in _PLACEHOLDER_KEYS:
+            return {
+                "ok": False,
+                "model": model,
+                "base_url": target_desc,
+                "error": "未配置可用的 API Key。",
+            }
+        started = time.perf_counter()
+        try:
+            reply = _chat(
+                "Connectivity probe. Reply concisely with OK.",
+                "ping",
+                temperature=configured_temperature(),
+                timeout=timeout,
+                max_retries=0,
+                model=None,
+                json_mode=False,
+                max_tokens=16,
+            )
+        except LLMError as exc:
+            return {
+                "ok": False,
+                "model": model,
+                "base_url": target_desc,
+                "error": str(exc),
+            }
+        elapsed_ms = max(1, int((time.perf_counter() - started) * 1000))
+        return {
+            "ok": True,
+            "model": model,
+            "base_url": target_desc,
+            "latency_ms": elapsed_ms,
+            "reply_preview": (reply or "").strip()[:40] or "OK",
+        }
+
+
+def _format_env_value(value: str) -> str:
+    cleaned = str(value).replace("\r", "").replace("\n", "").strip()
+    if not cleaned:
+        return ""
+    if any(ch in cleaned for ch in (" ", "\t", "#", '"', "'")):
+        escaped = cleaned.replace("\\", "\\\\").replace('"', '\\"')
+        return f'"{escaped}"'
+    return cleaned
+
+
+def save_env_settings(
+    env_path: str | Path,
+    updates: dict[str, Optional[str]],
+) -> Path:
+    """把白名单内的配置项安全写入 .env，保留原有注释和其他键。"""
+    path = Path(env_path)
+    filtered = {
+        key: value
+        for key, value in updates.items()
+        if key in _ENV_KEY_WHITELIST and value is not None
+    }
+    lines = path.read_text(encoding="utf-8").splitlines() if path.exists() else []
+    replaced: set[str] = set()
+    new_lines: list[str] = []
+
+    for line in lines:
+        stripped = line.strip()
+        if not stripped or stripped.startswith("#") or "=" not in line:
+            new_lines.append(line)
+            continue
+        key, _ = line.split("=", 1)
+        key_name = key.strip()
+        if key_name in filtered:
+            new_lines.append(f"{key_name}={_format_env_value(filtered[key_name])}")
+            replaced.add(key_name)
+        else:
+            new_lines.append(line)
+
+    for key_name in _ENV_KEY_WHITELIST:
+        if key_name in filtered and key_name not in replaced:
+            new_lines.append(f"{key_name}={_format_env_value(filtered[key_name])}")
+
+    content = "\n".join(new_lines) + ("\n" if new_lines else "")
+    path.write_text(content, encoding="utf-8")
+
+    # 同步当前进程环境变量，避免后续重置会话覆盖时读回旧的缓存值
+    for key_name, val in filtered.items():
+        cleaned = str(val).replace("\r", "").replace("\n", "").strip()
+        os.environ[key_name] = cleaned
+
+    return path
