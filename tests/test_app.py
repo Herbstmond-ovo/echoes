@@ -207,3 +207,32 @@ def test_offline_safe_mode_traceability_and_batch_drilldown(monkeypatch):
     assert any("单样本下钻溯源" in item.value for item in at.markdown)
     at.selectbox(key="batch_sample_select").set_value(1).run(timeout=30)
     assert not at.exception
+
+
+def test_batch_failed_sample_shows_error_without_breaking_others(monkeypatch):
+    at = _enter_app(monkeypatch)
+    at.button(key="load_example").click().run(timeout=30)
+    at.button(key="run_single").click().run(timeout=30)
+    assert not at.exception
+
+    good = dict(at.session_state["single_result"], sample_id="sample-ok")
+    failed_reason = "该样本处理失败：缺少 source_text 或 translated_text"
+    failed = {
+        "sample_id": "sample-bad",
+        "error": failed_reason,
+        "degraded": True,
+        "degraded_reasons": [failed_reason],
+        "unstable": False,
+        "evaluation": {"overall_score": None, "dimensions": {}, "counts": {}},
+        "alignments": [],
+        "source_claims": [],
+        "target_claims": [],
+        "report_markdown": "",
+    }
+    at.session_state["batch_results"] = [good, failed]
+    at.run(timeout=30)
+    assert not at.exception
+    at.selectbox(key="batch_sample_select").set_value(1).run(timeout=30)
+    assert not at.exception
+    assert any("样本处理失败" in item.value for item in at.markdown)
+    assert any(failed_reason in item.value for item in at.markdown)

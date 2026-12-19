@@ -22,7 +22,7 @@ from typing import Any, Optional
 
 import streamlit as st
 
-from src.batch_analysis import analyze_pair, analyze_rows
+from src.batch_analysis import REQUIRED_COLUMNS, analyze_pair, analyze_rows
 from src.evaluator import LABELS as EVAL_LABELS
 from src.evaluator import WEIGHTS as DEFAULT_WEIGHTS
 from src.evaluator import build_score_trace, resolve_weights
@@ -3003,11 +3003,11 @@ def _analysis_skeleton() -> None:
     st.markdown(
         '<div class="ec-skel-wrap">'
         '<div class="ec-stages" aria-live="polite">'
-        '<span class="ec-stage">1. 句法切分</span>'
+        '<span class="ec-stage">1. 抽取原子主张</span>'
         '<span class="ec-stage-sep">→</span>'
-        '<span class="ec-stage ec-stage--2">2. 四维语义对齐</span>'
+        '<span class="ec-stage ec-stage--2">2. 多轮语义对齐</span>'
         '<span class="ec-stage-sep">→</span>'
-        '<span class="ec-stage ec-stage--3">3. 置信度校准</span>'
+        '<span class="ec-stage ec-stage--3">3. 四维加权评分</span>'
         "</div>"
         '<div class="ec-skel-grid">'
         '<div class="ec-skel ec-skel-score"></div>'
@@ -3544,6 +3544,15 @@ def _render_score_traceability(result: dict, *, key_prefix: str = "single") -> d
 
 def _render_result(result: dict, *, key_prefix: str = "single") -> None:
     """渲染一篇分析的结果：总分卡片 → 四维条 → 评分溯源 → 对齐明细 → 报告。"""
+    if result.get("error"):
+        st.markdown('<div class="ec-result-rule"></div>', unsafe_allow_html=True)
+        _section_header(
+            "RESULT / 评估结果",
+            "样本处理失败",
+            "该样本没有完成评估，不影响同批次其他样本。",
+        )
+        _alert("error", f"样本 {result.get('sample_id', '')} 处理失败", _escaped(result["error"]))
+        return
     evaluation = result.get("evaluation", {})
     overall = evaluation.get("overall_score")
     grade, grade_fg, grade_bg = _grade(overall)
@@ -3949,8 +3958,12 @@ def _render_batch_results(results: list[dict]) -> None:
         "选择要溯源的样本",
         list(range(len(results))),
         format_func=lambda idx: (
-            f"{results[idx].get('sample_id', f'row{idx + 1}')}"
-            f" · 综合分 {_score_text((results[idx].get('evaluation') or {}).get('overall_score'))}"
+            f"{results[idx].get('sample_id', f'row{idx + 1}')} · "
+            + (
+                "失败"
+                if results[idx].get("error")
+                else f"综合分 {_score_text((results[idx].get('evaluation') or {}).get('overall_score'))}"
+            )
         ),
         key="batch_sample_select",
     )
@@ -3967,12 +3980,34 @@ with tab_batch:
         uploaded = st.file_uploader("上传 CSV", type=["csv"], key="batch_csv")
 
         if uploaded is not None:
+            missing_cols: list[str] = []
+            read_ok = True
             try:
                 text = uploaded.getvalue().decode("utf-8-sig")
-                rows = list(csv.DictReader(io.StringIO(text)))
+                reader = csv.DictReader(io.StringIO(text))
+                fieldnames = reader.fieldnames or []
+                missing_cols = [name for name in REQUIRED_COLUMNS if name not in fieldnames]
+                rows = [] if missing_cols else list(reader)
             except Exception as exc:
-                _alert("error", "CSV 读取失败", _escaped(exc))
+                read_ok = False
                 rows = []
+                _alert("error", "CSV 读取失败", _escaped(exc))
+
+            if read_ok and missing_cols:
+                _alert(
+                    "error",
+                    "CSV 缺少必需列",
+                    _escaped(
+                        f"缺少列：{'、'.join(missing_cols)}。"
+                        "文件需包含 source_text 和 translated_text 两列。"
+                    ),
+                )
+            elif read_ok and not rows:
+                _alert(
+                    "warning",
+                    "CSV 里没有数据行",
+                    "请至少提供一条包含 source_text 和 translated_text 的样本。",
+                )
 
             if rows:
                 st.caption(f"共读到 {len(rows)} 条样本")
@@ -3991,12 +4026,23 @@ with tab_batch:
                     st.rerun()
                 if st.session_state.get("batch_running"):
                     _analysis_skeleton()
+                    progress_bar = st.progress(0.0, text=f"准备分析 {len(rows)} 条样本…")
+
+                    def _on_batch_progress(done: int, total: int, item: dict) -> None:
+                        sample_id = item.get("sample_id", f"row{done}")
+                        state = "失败" if item.get("error") else "完成"
+                        progress_bar.progress(
+                            done / max(total, 1),
+                            text=f"已处理 {done} / {total} 条 · 最近：{sample_id}（{state}）",
+                        )
+
                     try:
                         with runtime_config(_effective_overrides()):
                             st.session_state["batch_results"] = analyze_rows(
                                 rows,
                                 use_llm=use_llm,
                                 weights=eff_weights,
+                                progress=_on_batch_progress,
                             )
                         st.session_state["result_scroll"] = ".ec-dist-row"
                     except Exception as exc:
