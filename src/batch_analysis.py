@@ -14,7 +14,8 @@ from typing import Iterable, Optional
 
 from .alignment import align_claims
 from .claim_extractor import extract_pair
-from .evaluator import evaluate
+from .evaluator import evaluate, resolve_weights
+from .llm_client import public_settings
 from .report import generate_report
 
 logger = logging.getLogger(__name__)
@@ -42,6 +43,7 @@ def analyze_pair(
     source_language: Optional[str] = None,
     target_language: Optional[str] = None,
     use_llm: bool = True,
+    weights: Optional[dict[str, float]] = None,
 ) -> dict:
     """分析一对原文/译文，返回可直接序列化为 JSON 的结果。
 
@@ -71,13 +73,17 @@ def analyze_pair(
         "title": (source_title or "").strip() or None,
         "url": (source_url or "").strip() or None,
     }
+    resolved_weights = resolve_weights(weights)
+    traceability_score = alignment.get("traceability_score")
+    traceability_reason = alignment.get("traceability_reason", "")
     evaluation = evaluate(
         source_claims,
         target_claims,
         alignment["alignments"],
-        traceability_score=alignment.get("traceability_score"),
-        traceability_reason=alignment.get("traceability_reason", ""),
+        traceability_score=traceability_score,
+        traceability_reason=traceability_reason,
         source_metadata=metadata,
+        weights=resolved_weights,
     )
     degraded_reasons = alignment.get("degraded_reasons") or []
     unstable = bool(alignment.get("unstable"))
@@ -97,7 +103,18 @@ def analyze_pair(
         alignment_method=alignment.get("method"),
         unstable=unstable,
         stability=stability,
+        traceability_reason=traceability_reason,
     )
+    snapshot = public_settings()
+    run_config = {
+        "use_llm": bool(use_llm),
+        "model": snapshot.get("model") if use_llm else None,
+        "base_url": (snapshot.get("base_url") or "默认 OpenAI 接口") if use_llm else None,
+        "temperature": snapshot.get("temperature") if use_llm else None,
+        "max_tokens": snapshot.get("max_tokens") if use_llm else None,
+        "alignment_runs": snapshot.get("alignment_runs") if use_llm else None,
+        "weights": resolved_weights,
+    }
 
     return {
         "language_pair": {
@@ -109,17 +126,25 @@ def analyze_pair(
         "source_claims": source_claims,
         "target_claims": target_claims,
         "alignments": alignment["alignments"],
+        "traceability_score": traceability_score,
+        "traceability_reason": traceability_reason,
         "evaluation": evaluation,
         "alignment_method": alignment.get("method"),
         "degraded": bool(alignment.get("degraded")),
         "degraded_reasons": degraded_reasons,
         "unstable": unstable,
         "stability": stability,
+        "run_config": run_config,
         "report_markdown": report,
     }
 
 
-def analyze_rows(rows: Iterable[dict], *, use_llm: bool = True) -> list[dict]:
+def analyze_rows(
+    rows: Iterable[dict],
+    *,
+    use_llm: bool = True,
+    weights: Optional[dict[str, float]] = None,
+) -> list[dict]:
     """分析 CSV 行；必需列为 source_text 和 translated_text。"""
     results: list[dict] = []
     for index, row in enumerate(rows, 1):
@@ -139,6 +164,7 @@ def analyze_rows(rows: Iterable[dict], *, use_llm: bool = True) -> list[dict]:
             source_language=row.get("source_language"),
             target_language=row.get("target_language"),
             use_llm=use_llm,
+            weights=weights,
         )
         result["sample_id"] = (row.get("sample_id") or row.get("id") or f"row{index}")
         results.append(result)

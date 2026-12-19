@@ -315,3 +315,44 @@ def test_consistently_missing_scores_stay_unassessed_and_stable(monkeypatch):
     assert result["alignments"][0]["tone_score"] is None
     assert result["traceability_score"] is None
     assert result["unstable"] is False
+
+
+def test_stability_records_per_run_provenance_and_runtime_runs(monkeypatch):
+    from src.llm_client import runtime_config
+
+    calls = {"count": 0}
+
+    def fake_complete_json(system, user, **kwargs):
+        calls["count"] += 1
+        if calls["count"] == 1:
+            return {
+                "alignments": [_item("S1", "T1", "preserved", detail_score=1.0, tone_score=0.9)],
+                "traceability_score": 0.9,
+                "traceability_reason": "来源保留完整",
+            }
+        if calls["count"] == 2:
+            raise alignment.LLMError("模型拒绝请求（HTTP 429）")
+        return {
+            "alignments": [_item("S1", "T1", "partial", detail_score=0.6, tone_score=0.8)],
+            "traceability_score": 0.8,
+            "traceability_reason": "部分保留",
+        }
+
+    monkeypatch.setattr(alignment, "complete_json", fake_complete_json)
+    with runtime_config({"alignment_runs": 3}):
+        result = alignment.align_claims(
+            [_claim("S1", "原文")],
+            [_claim("T1", "译文")],
+            source_text="原文",
+            target_text="译文",
+        )
+
+    assert calls["count"] == 3
+    records = result["stability"]["run_records"]
+    assert len(records) == 3
+    assert records[0]["ok"] is True
+    assert records[0]["alignments"][0]["status"] == "preserved"
+    assert records[1]["ok"] is False
+    assert "429" in records[1]["error"]
+    assert records[2]["ok"] is True
+    assert records[2]["alignments"][0]["status"] == "partial"
