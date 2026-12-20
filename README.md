@@ -61,8 +61,11 @@ CSV 文件需包含 `source_text` 和 `translated_text` 两列，可选 `sample_
 ## 测试
 
 ```bash
+python -m pip install -r requirements-dev.txt
 python -m pytest -q
 ```
+
+推送或提交 Pull Request 后，GitHub Actions 会在 Python 3.11–3.14 上自动运行同一套测试（见 [.github/workflows/ci.yml](.github/workflows/ci.yml)）。
 
 ## 相关文档
 
