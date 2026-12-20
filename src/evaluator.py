@@ -307,7 +307,6 @@ def evaluate(
     alignments: list[dict],
     traceability_score: Optional[float] = None,
     traceability_reason: str = "",
-    source_metadata: Optional[dict] = None,
     weights: Optional[dict[str, float]] = None,
 ) -> dict:
     """按四个维度评估对齐结果，返回 evaluation 字典。
@@ -324,7 +323,6 @@ def evaluate(
     - 缺失维度从分子和权重总和中同时排除，其余维度按剩余权重归一化；
       overall_score = 加权平均（0-100），evaluated_weight = 参与评估的权重和。
     - 所有维度都无证据时 overall_score 为 None（未评估），不以 0 分代替。
-    - source_metadata 目前仅为兼容调用方保留，不参与评分计算。
     """
     resolved_weights = resolve_weights(weights)
     ledger = _compute_dimension_ledger(

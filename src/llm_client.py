@@ -378,29 +378,6 @@ def complete_json(
     raise last_error  # pragma: no cover - 循环内必然 return 或 raise
 
 
-def complete_text(
-    system: str,
-    user: str,
-    *,
-    temperature: Optional[float] = None,
-    timeout: float = DEFAULT_TIMEOUT,
-    max_retries: int = 2,
-    model: Optional[str] = None,
-) -> str:
-    """请求一段纯文本，用于报告生成这类不需要结构化输出的场景。"""
-    if temperature is None:
-        temperature = configured_temperature()
-    return _chat(
-        system,
-        user,
-        temperature=temperature,
-        timeout=timeout,
-        max_retries=max_retries,
-        model=model,
-        json_mode=False,
-    )
-
-
 def test_connection(
     overrides: Optional[dict[str, Any]] = None,
     *,

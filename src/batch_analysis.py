@@ -82,7 +82,6 @@ def analyze_pair(
         alignment["alignments"],
         traceability_score=traceability_score,
         traceability_reason=traceability_reason,
-        source_metadata=metadata,
         weights=resolved_weights,
     )
     degraded_reasons = alignment.get("degraded_reasons") or []
