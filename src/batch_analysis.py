@@ -10,7 +10,7 @@ from __future__ import annotations
 import csv
 import logging
 from pathlib import Path
-from typing import Iterable, Optional
+from typing import Callable, Iterable, Optional
 
 from .alignment import align_claims
 from .claim_extractor import extract_pair
@@ -19,6 +19,8 @@ from .llm_client import public_settings
 from .report import generate_report
 
 logger = logging.getLogger(__name__)
+
+REQUIRED_COLUMNS = ("source_text", "translated_text")
 
 
 def _unassessed(evaluation: dict, note: str) -> dict:
@@ -32,6 +34,46 @@ def _unassessed(evaluation: dict, note: str) -> dict:
     evaluation["evaluated_weight"] = 0.0
     evaluation["note"] = note
     return evaluation
+
+
+def _failed_row_result(row: dict, sample_id: object, message: str) -> dict:
+    """单行缺失文本或分析异常时的占位结果，保留样本信息并标明失败原因。"""
+    source_text = str(row.get("source_text") or "").strip()
+    translated_text = str(row.get("translated_text") or "").strip()
+    reason = f"该样本处理失败：{message}"
+    return {
+        "sample_id": sample_id,
+        "language_pair": {
+            "source": row.get("source_language"),
+            "target": row.get("target_language"),
+        },
+        "source": {
+            "title": str(row.get("source_title") or "").strip() or None,
+            "url": str(row.get("source_url") or "").strip() or None,
+            "text": source_text,
+        },
+        "translation": {"text": translated_text},
+        "source_claims": [],
+        "target_claims": [],
+        "alignments": [],
+        "traceability_score": None,
+        "traceability_reason": "",
+        "evaluation": {
+            "overall_score": None,
+            "evaluated_weight": 0.0,
+            "dimensions": {},
+            "counts": {},
+            "note": reason,
+        },
+        "alignment_method": None,
+        "degraded": True,
+        "degraded_reasons": [reason],
+        "unstable": False,
+        "stability": {},
+        "run_config": {},
+        "report_markdown": "",
+        "error": reason,
+    }
 
 
 def analyze_pair(
@@ -143,30 +185,44 @@ def analyze_rows(
     *,
     use_llm: bool = True,
     weights: Optional[dict[str, float]] = None,
+    progress: Optional[Callable[[int, int, dict], None]] = None,
 ) -> list[dict]:
-    """分析 CSV 行；必需列为 source_text 和 translated_text。"""
+    """分析 CSV 行；必需列为 source_text 和 translated_text。
+
+    单行缺少文本或分析抛错时，该行记录为带 `error` 字段的失败结果，其余行继续；
+    传入 progress 时，每处理完一行回调 progress(已完成数, 总行数, 该行结果)。
+    """
+    row_list = list(rows)
+    total = len(row_list)
     results: list[dict] = []
-    for index, row in enumerate(rows, 1):
+    for index, row in enumerate(row_list, 1):
         if not isinstance(row, dict):
             logger.warning("跳过第 %d 行：不是字典", index)
             continue
-        source_text = (row.get("source_text") or "").strip()
-        translated_text = (row.get("translated_text") or "").strip()
-        if not source_text or not translated_text:
-            raise ValueError(f"第 {index} 行缺少 source_text 或 translated_text")
-
-        result = analyze_pair(
-            source_text,
-            translated_text,
-            source_title=row.get("source_title"),
-            source_url=row.get("source_url"),
-            source_language=row.get("source_language"),
-            target_language=row.get("target_language"),
-            use_llm=use_llm,
-            weights=weights,
-        )
-        result["sample_id"] = (row.get("sample_id") or row.get("id") or f"row{index}")
+        sample_id = row.get("sample_id") or row.get("id") or f"row{index}"
+        source_text = str(row.get("source_text") or "").strip()
+        translated_text = str(row.get("translated_text") or "").strip()
+        result: dict
+        try:
+            if not source_text or not translated_text:
+                raise ValueError("缺少 source_text 或 translated_text")
+            result = analyze_pair(
+                source_text,
+                translated_text,
+                source_title=row.get("source_title"),
+                source_url=row.get("source_url"),
+                source_language=row.get("source_language"),
+                target_language=row.get("target_language"),
+                use_llm=use_llm,
+                weights=weights,
+            )
+            result["sample_id"] = sample_id
+        except Exception as exc:  # 单行失败不应拖垮整批
+            logger.warning("第 %d 行（%s）分析失败：%s", index, sample_id, exc)
+            result = _failed_row_result(row, sample_id, str(exc) or exc.__class__.__name__)
         results.append(result)
+        if progress is not None:
+            progress(index, total, result)
     return results
 
 
@@ -179,7 +235,7 @@ def analyze_csv(path: str | Path, *, use_llm: bool = True) -> list[dict]:
     with csv_path.open(encoding="utf-8-sig", newline="") as handle:
         reader = csv.DictReader(handle)
         fieldnames = reader.fieldnames or []
-        missing = [name for name in ("source_text", "translated_text") if name not in fieldnames]
+        missing = [name for name in REQUIRED_COLUMNS if name not in fieldnames]
         if missing:
             raise ValueError(f"CSV 缺少必需列：{', '.join(missing)}")
         return analyze_rows(reader, use_llm=use_llm)
